@@ -1,9 +1,12 @@
 package club.laindon.mesh.hub
 
 import club.laindon.mesh.core.Mailbox
+import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.crypto.Identity
+import club.laindon.mesh.proto.Wire
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.runBlocking
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -14,8 +17,8 @@ import java.util.Locale
  *
  * It serves three things over the hub's own Wi-Fi, with no internet anywhere:
  *
- *  - the noticeboard, which is every `notice` record the hub currently holds;
- *  - a form to add to the board, signed by the hub itself since a browser has no keys;
+ *  - the noticeboard, which is every `notice` record the hub currently holds, a room at a time;
+ *  - a form to add to a room, signed by the hub itself since a browser has no keys;
  *  - a mailbox lookup, which answers only "how many messages are waiting", because the hub
  *    genuinely cannot read them. Collecting them needs the app and the private key.
  *
@@ -31,7 +34,12 @@ class HubWebServer(
     override fun serve(session: IHTTPSession): Response = try {
         when {
             session.method == Method.POST && session.uri == "/post" -> handlePost(session)
-            session.uri == "/" || session.uri.isEmpty() -> board(null)
+            session.uri == "/" || session.uri.isEmpty() -> board()
+            session.uri == "/room" -> room(
+                session.parameters["room"]?.firstOrNull().orEmpty(),
+                session.parameters["q"]?.firstOrNull().orEmpty().trim().take(100),
+                re = session.parameters["re"]?.firstOrNull(),
+            )
             session.uri == "/m" -> lookup(session.parameters["code"]?.firstOrNull().orEmpty())
             else -> newFixedLengthResponse(
                 Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found",
@@ -47,52 +55,113 @@ class HubWebServer(
         val body = HashMap<String, String>()
         session.parseBody(body)
         val name = session.parameters["name"]?.firstOrNull()?.trim().orEmpty()
+        val room = session.parameters["room"]?.firstOrNull().orEmpty()
         val text = session.parameters["text"]?.firstOrNull()?.trim().orEmpty()
+        val re = session.parameters["re"]?.firstOrNull()?.takeIf { Wire.isMailboxId(it) }
 
-        if (text.isBlank()) return board("Write something first.")
-        if (text.length > MAX_NOTICE_CHARS) return board("Too long - keep it under $MAX_NOTICE_CHARS characters.")
+        if (text.isBlank()) return room(room, message = "Write something first.", re = re)
+        if (text.length > MAX_NOTICE_CHARS) return room(
+            room, message = "Too long - keep it under $MAX_NOTICE_CHARS characters.", re = re,
+        )
 
         val who = if (name.isBlank()) "Anonymous" else name.take(40)
-        runBlocking { mailbox.postNotice(who + ": " + text) }
-        return board("Posted to the board.")
+        runBlocking { mailbox.postNotice(who + ": " + text, room, own = false, re = re) }
+        return room(room, message = "Posted.")
     }
 
-    private fun board(message: String?): Response {
-        val notices = runBlocking { mailbox.noticesNow() }
-        val rows = if (notices.isEmpty()) {
-            "<p class=empty>Nothing on the board yet.</p>"
-        } else {
-            notices.joinToString("") { r ->
-                val text = r.text ?: String(r.body, Charsets.UTF_8)
-                "<li><span class=when>" + esc(stamp.format(Date(r.created))) + "</span>" +
-                    "<span class=body>" + esc(text) + "</span></li>"
-            }.let { "<ul class=board>" + it + "</ul>" }
-        }
-
-        val banner = message?.let { "<p class=flash>" + esc(it) + "</p>" } ?: ""
+    /** The rooms, to choose one. */
+    private fun board(message: String? = null): Response {
+        val rooms = Rooms.list(runBlocking { mailbox.noticesNow() }, mailbox.addedRooms)
+        val rows = rooms.joinToString("") {
+            val latest = it.latest?.let { at -> ", latest " + stamp.format(Date(at)) } ?: ""
+            "<li><a href=\"/room?room=" + URLEncoder.encode(it.name, "UTF-8") + "\">" + esc(it.name) + "</a>" +
+                "<span class=when>" + esc(noticeCount(it.count) + latest) + "</span></li>"
+        }.let { "<ul class=board>" + it + "</ul>" }
 
         return html(
             """
             <h1>Laindon Club noticeboard</h1>
             <p class=sub>This hub is <strong>${esc(mailbox.me.shortCode)}</strong>. No internet is
             involved: this page comes from a phone in the building.</p>
-            $banner
+            ${banner(message)}
+            <h2>Rooms</h2>
             $rows
 
-            <h2>Add to the board</h2>
-            <form method=post action=/post>
-              <label>Your name<input name=name maxlength=40 autocomplete=name></label>
-              <label>Message<textarea name=text rows=4 maxlength=$MAX_NOTICE_CHARS required></textarea></label>
-              <button type=submit>Post</button>
+            <h2>Add a room</h2>
+            <form method=get action=/room>
+              <label>Room name<input name=room maxlength=${Rooms.MAX_NAME} required></label>
+              <button type=submit>Open</button>
             </form>
-            <p class=note>Anything posted here is public and signed by the hub, not by you.
-            For private messages you need the app.</p>
+            <p class=note>Other people see a new room once something is posted in it.</p>
 
             <h2>Is there post waiting for me?</h2>
             <form method=get action=/m>
               <label>Mailbox code<input name=code placeholder="LDN-7K3F" maxlength=12></label>
               <button type=submit>Check</button>
             </form>
+            """.trimIndent()
+        )
+    }
+
+    private fun noticeCount(n: Int) = if (n == 1) "1 notice" else "$n notices"
+
+    private fun banner(message: String?) = message?.let { "<p class=flash>" + esc(it) + "</p>" } ?: ""
+
+    /** One room, whether or not there is anything in it yet. */
+    private fun room(
+        asked: String, search: String = "", message: String? = null, re: String? = null,
+    ): Response {
+        val notices = runBlocking { mailbox.noticesNow() }
+        val wanted = Rooms.clean(asked).ifEmpty { Rooms.GENERAL }
+        val name = Rooms.list(notices, mailbox.addedRooms).firstOrNull { Rooms.same(it.name, wanted) }?.name ?: wanted
+        val threads = Rooms.threads(notices, name)
+        val found = if (search.isEmpty()) threads else Rooms.threads(notices, name, search)
+        val here = "/room?room=" + URLEncoder.encode(name, "UTF-8")
+        val answering = threads.firstOrNull { it.record.id == re && it.canReply }
+        val rows = if (found.isEmpty()) {
+            "<p class=empty>" + (if (search.isEmpty()) "Nothing in this room yet." else "Nothing found.") + "</p>"
+        } else {
+            found.take(MAX_SHOWN).joinToString("") { item ->
+                val about = item.answers(search.isNotEmpty())?.let { "  -  $it" } ?: ""
+                val level = if (search.isEmpty()) item.level else 0
+                "<li class=l" + level + "><span class=when>" +
+                    esc(stamp.format(Date(item.record.created)) + about) + "</span>" +
+                    "<span class=body>" + esc(item.post.text) + "</span>" +
+                    (if (item.canReply) "<a class=reply href=\"" + here + "&amp;re=" + item.record.id + "#post\">Reply</a>" else "") +
+                    "</li>"
+            }.let { "<ul class=board>" + it + "</ul>" }
+        }
+        val older = found.size - MAX_SHOWN
+        val more = if (older > 0) "<p class=note>and $older more. Search to find them.</p>" else ""
+        val hidden = "<input type=hidden name=room value=\"" + esc(name) + "\">"
+        val heading = if (answering == null) "<h2 id=post>Post in this room</h2>" else
+            "<h2 id=post>Reply</h2><p class=sub>to: " + esc(Rooms.snippet(answering.post.text)) +
+                " <a href=\"" + here + "\">Cancel</a></p>"
+        val replyTo = answering?.let { "<input type=hidden name=re value=" + it.record.id + ">" } ?: ""
+
+        return html(
+            """
+            <p><a href=/>All rooms</a></p>
+            <h1>${esc(name)}</h1>
+            ${banner(message)}
+            <form method=get action=/room>
+              $hidden
+              <label>Search this room<input name=q maxlength=100 value="${esc(search)}"></label>
+              <button type=submit>Search</button>
+            </form>
+            $rows
+            $more
+
+            $heading
+            <form method=post action=/post>
+              $hidden
+              $replyTo
+              <label>Your name<input name=name maxlength=40 autocomplete=name></label>
+              <label>Message<textarea name=text rows=4 maxlength=$MAX_NOTICE_CHARS required></textarea></label>
+              <button type=submit>Post</button>
+            </form>
+            <p class=note>Anything posted here is public and signed by the hub, not by you.
+            For private messages you need the app.</p>
             """.trimIndent()
         )
     }
@@ -141,6 +210,9 @@ class HubWebServer(
             .empty { color: #9fb3aa; }
             ul.board { list-style: none; padding: 0; margin: 1rem 0; }
             ul.board li { border-top: 1px solid #22313a; padding: .6rem 0; }
+            li.l1 { margin-left: 1rem; } li.l2 { margin-left: 2rem; }
+            li.l3 { margin-left: 3rem; } li.l4 { margin-left: 4rem; }
+            .reply { display: block; font-size: .85rem; }
             .when { display: block; color: #7f9a90; font-size: .78rem; }
             .body { white-space: pre-wrap; }
             .count { font-size: 1.6rem; color: #7fe0b0; margin: .25rem 0; }
@@ -169,5 +241,6 @@ class HubWebServer(
     companion object {
         const val PORT = 8080
         const val MAX_NOTICE_CHARS = 280
+        private const val MAX_SHOWN = 100
     }
 }

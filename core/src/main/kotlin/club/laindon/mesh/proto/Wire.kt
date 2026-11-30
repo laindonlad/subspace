@@ -1,6 +1,7 @@
 package club.laindon.mesh.proto
 
 import club.laindon.mesh.crypto.CryptoBox
+import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.MeshRecord
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +27,28 @@ object Wire {
     const val T_HAVE = "have"
     const val T_REC = "rec"
     const val T_DONE = "done"
+
+    // Added in revision 2. A revision 1 peer ignores frames it does not know.
+    const val T_ROUTES = "routes"
+    const val T_CARRY = "carry"
+    const val T_PROGRESS = "prog"
+    const val T_BYE = "bye"
+
+    /**
+     * Sent in hello. Below 2, or missing: no routing exchange, and no bye at the end. Below 3: what is
+     * held is listed id by id, not as a [HeldFilter].
+     */
+    const val REVISION = 3
+
+    /** From this revision a peer understands a [HeldFilter]. */
+    const val FILTERS = 3
+
+    /** Ids in one have frame: 35 bytes each, inside [MAX_FRAME_BYTES] with room to spare. */
+    const val HAVE_PAGE = 800
+
+    /** Entries in one routes, carry or progress frame, for the same reason. */
+    const val ROUTES_PAGE = 100
+    const val PROGRESS_PAGE = 400
 
     // ---- canonical signing bytes ----------------------------------------
 
@@ -61,6 +84,8 @@ object Wire {
         put("kind", r.kind)
         put("body", CryptoBox.b64(r.body))
         put("sig", CryptoBox.b64(r.sig))
+        r.via?.let { put("via", it) } // a hint, outside the signature
+        if (r.shares > 1) put("n", r.shares) // and so is this
         // `ref` is deliberately not sent: it lives inside the signed body of a receipt, so a
         // courier cannot retarget an acknowledgement at someone else's mail.
     }
@@ -74,7 +99,7 @@ object Wire {
             val body = CryptoBox.unb64(o.getString("body"))
             val id = o.getString("id")
             if (body.size > MAX_BODY_BYTES) return null
-            if (id.length != 32 || !id.all { it in "0123456789abcdef" }) return null
+            if (!isMailboxId(id)) return null
 
             MeshRecord(
                 id = id,
@@ -89,10 +114,90 @@ object Wire {
                 // A receipt's body *is* the id it acknowledges, and the body is signed.
                 ref = if (o.getString("kind") == MeshRecord.KIND_RECEIPT) String(body, Charsets.UTF_8)
                       else null,
+                via = o.optString("via").takeIf { isMailboxId(it) },
+                shares = o.optInt("n", 1),
             )
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** 128 bits of lower-case hex, which is what record ids and mailbox ids both are. */
+    fun isMailboxId(s: String): Boolean = s.length == 32 && s.all { it in "0123456789abcdef" }
+
+    // ---- refuse lists ---------------------------------------------------
+
+    /** Frozen: what a refuse list's signature covers. */
+    fun refuseBytes(who: String, at: Long, senders: List<String>): ByteArray =
+        ("refuse/1\n" + who + "\n" + at + "\n" + senders.joinToString(",")).toByteArray(Charsets.UTF_8)
+
+    /**
+     * "Drop mail to me from these." Travels inside the sealed body of a home hub statement, so that a
+     * phone carrying one cannot tell whether its owner has blocked anybody.
+     */
+    class Refuse(val at: Long, val senders: List<String>, val sig: ByteArray)
+
+    /** Longest list, so that the statement stays inside [MAX_BODY_BYTES]. */
+    const val MAX_REFUSED = 200
+
+    /** The list inside an already proven statement, or null if there is none or it is not theirs. */
+    fun refuseFrom(bytes: ByteArray, statement: HomeHub): Refuse? = try {
+        val o = JSONObject(String(bytes, Charsets.UTF_8)).getJSONObject("refuse")
+        val ids = o.getJSONArray("ids")
+        val senders = (0 until minOf(ids.length(), MAX_REFUSED)).map { ids.getString(it) }
+        val r = Refuse(o.getLong("at"), senders, CryptoBox.unb64(o.getString("sig")))
+        val genuine = senders.all { isMailboxId(it) } &&
+            CryptoBox.verify(refuseBytes(statement.who, r.at, senders), r.sig, statement.signPublic)
+        if (genuine) r else null
+    } catch (e: Exception) {
+        null
+    }
+
+    // ---- home hub statements --------------------------------------------
+
+    /** Frozen, like [canonicalBytes]: what a home hub statement's signature covers. */
+    fun homeHubBytes(who: String, hub: String, at: Long): ByteArray =
+        ("homehub/1\n" + who + "\n" + hub + "\n" + at).toByteArray(Charsets.UTF_8)
+
+    /** [hub] is blank when a home hub is being withdrawn. */
+    class HomeHub(
+        val who: String, val signPublic: ByteArray, val boxPublic: ByteArray,
+        val hub: String, val at: Long, val sig: ByteArray,
+    ) {
+        fun encode(refuse: Refuse? = null): ByteArray = JSONObject().apply {
+            put("who", who)
+            put("signPk", CryptoBox.b64(signPublic))
+            put("boxPk", CryptoBox.b64(boxPublic))
+            put("hub", hub)
+            put("at", at)
+            put("sig", CryptoBox.b64(sig))
+            refuse?.let {
+                put("refuse", JSONObject().apply {
+                    put("at", it.at)
+                    put("ids", JSONArray(it.senders))
+                    put("sig", CryptoBox.b64(it.sig))
+                })
+            }
+        }.toString().toByteArray()
+    }
+
+    /** Null unless the keys match the mailbox and the signature is theirs. */
+    fun homeHubFrom(bytes: ByteArray): HomeHub? = try {
+        val o = JSONObject(String(bytes, Charsets.UTF_8))
+        val h = HomeHub(
+            who = o.getString("who"),
+            signPublic = CryptoBox.unb64(o.getString("signPk")),
+            boxPublic = CryptoBox.unb64(o.getString("boxPk")),
+            hub = o.getString("hub"),
+            at = o.getLong("at"),
+            sig = CryptoBox.unb64(o.getString("sig")),
+        )
+        val genuine = (h.hub.isEmpty() || isMailboxId(h.hub)) &&
+            Identity.mailboxIdFor(h.signPublic, h.boxPublic) == h.who &&
+            CryptoBox.verify(homeHubBytes(h.who, h.hub, h.at), h.sig, h.signPublic)
+        if (genuine) h else null
+    } catch (e: Exception) {
+        null
     }
 
     // ---- frames ---------------------------------------------------------
@@ -104,6 +209,7 @@ object Wire {
     ): ByteArray = JSONObject().apply {
         put("t", T_HELLO)
         put("p", PROTOCOL)
+        put("v", REVISION)
         put("mailbox", mailbox)
         put("signPk", CryptoBox.b64(signPublic))
         put("boxPk", CryptoBox.b64(boxPublic))
@@ -115,11 +221,66 @@ object Wire {
     fun helloBytes(mailbox: String, nonce: ByteArray): ByteArray =
         ("hello/1\n" + mailbox + "\n" + CryptoBox.b64(nonce)).toByteArray(Charsets.UTF_8)
 
-    /** The ids we already hold, so the peer sends only what is new. */
-    fun have(ids: List<String>): ByteArray = JSONObject().apply {
+    /**
+     * The ids we already hold, so the peer sends only what is new. As many frames as it takes: one
+     * would pass the frame limit at about 870 ids. All but the last say there is more.
+     */
+    fun have(ids: List<String>): List<ByteArray> {
+        val pages = ids.chunked(HAVE_PAGE).ifEmpty { listOf(emptyList()) }
+        return pages.mapIndexed { i, page ->
+            JSONObject().apply {
+                put("t", T_HAVE)
+                put("ids", JSONArray(page))
+                if (i < pages.lastIndex) put("more", true)
+            }.toString().toByteArray()
+        }
+    }
+
+    /** The same as a filter, in one frame, for a peer that understands it. */
+    fun have(filter: HeldFilter): ByteArray = JSONObject().apply {
         put("t", T_HAVE)
-        put("ids", JSONArray(ids))
+        put("bits", CryptoBox.b64(filter.bits))
     }.toString().toByteArray()
+
+    /** Hubs we hold mail for, each with our own band. The peer answers with [carry]. */
+    fun routes(bands: Map<String, Int>): ByteArray = bandFrame(T_ROUTES, bands)
+
+    /** Those of the peer's routes we are nearer to, and our band. */
+    fun carry(bands: Map<String, Int>): ByteArray = bandFrame(T_CARRY, bands)
+
+    private fun bandFrame(type: String, bands: Map<String, Int>): ByteArray = JSONObject().apply {
+        put("t", type)
+        put("hubs", JSONObject().apply { bands.forEach { (hub, band) -> put(hub, band) } })
+    }.toString().toByteArray()
+
+    fun bandsFrom(json: JSONObject): Map<String, Int> {
+        val o = json.optJSONObject("hubs") ?: return emptyMap()
+        return o.keys().asSequence().filter { isMailboxId(it) }.take(ROUTES_PAGE)
+            .associateWith { o.optInt(it, 99).coerceAtLeast(0) }
+    }
+
+    /**
+     * Part delivery: how near its destination a copy of each record has got, and how many minutes
+     * ago that was learned. Only about records the peer holds too.
+     */
+    fun progress(entries: Map<String, Pair<Int, Int>>): ByteArray = JSONObject().apply {
+        put("t", T_PROGRESS)
+        put("ids", JSONObject().apply {
+            entries.forEach { (id, e) -> put(id, JSONArray(listOf(e.first, e.second))) }
+        })
+    }.toString().toByteArray()
+
+    fun progressFrom(json: JSONObject): Map<String, Pair<Int, Int>> {
+        val o = json.optJSONObject("ids") ?: return emptyMap()
+        return o.keys().asSequence().filter { isMailboxId(it) }.take(PROGRESS_PAGE)
+            .mapNotNull { id ->
+                val e = o.optJSONArray(id) ?: return@mapNotNull null
+                id to (e.optInt(0, 99).coerceAtLeast(0) to e.optInt(1, 0).coerceAtLeast(0))
+            }.toMap()
+    }
+
+    /** Everything up to your done has arrived, so you can hang up without losing any of it. */
+    fun bye(): ByteArray = JSONObject().apply { put("t", T_BYE) }.toString().toByteArray()
 
     fun rec(r: MeshRecord): ByteArray = JSONObject().apply {
         put("t", T_REC)

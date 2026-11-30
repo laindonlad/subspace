@@ -1,0 +1,5 @@
+<resources>
+    <!-- The background in Theme.kt, for what Android draws before and around the app. -->
+    <color name="window">#F3F8F5</color>
+    <bool name="light">true</bool>
+</resources>

@@ -10,13 +10,12 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Send
-import androidx.compose.material3.Icon
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -30,37 +29,81 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
+import club.laindon.mesh.art.Art
+import club.laindon.mesh.core.Prefs
 import club.laindon.mesh.service.MeshService
+import club.laindon.mesh.service.MeshState
+import club.laindon.mesh.util.MeshLog
+import com.journeyapps.barcodescanner.ScanContract
 
 class MainActivity : ComponentActivity() {
 
     private val permissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            askingPermissions = false
+            startMeshIfWanted()
+        }
+
+    private val vm: MeshViewModel by viewModels()
+
+    /** Here, not in the screen: this activity can be recreated while the camera is in front. */
+    private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val code = result.contents
+        if (code != null) vm.addContact(code) else ScanActivity.problem(result)?.let(vm::say)
+    }
+
+    /** The first-run prompt is up: the mesh waits for the answer rather than failing behind it. */
+    private var askingPermissions = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             SubspaceTheme {
                 MeshRoot(
+                    vm = vm,
+                    onScan = { scanLauncher.launch(ScanActivity.options()) },
                     onRequestPermissions = { permissionLauncher.launch(missingPermissions()) },
                     onBatterySettings = { openBatterySettings() },
                 )
             }
         }
-        if (missingPermissions().isNotEmpty()) permissionLauncher.launch(missingPermissions())
+        if (missingPermissions().isNotEmpty()) {
+            askingPermissions = true
+            permissionLauncher.launch(missingPermissions())
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        startMeshIfWanted()
+    }
+
+    /**
+     * Opening the app starts the mesh, unless the user has pressed Stop. It starts even if a
+     * permission was refused: the transports keep retrying and the status line says what is wrong.
+     */
+    private fun startMeshIfWanted() {
+        if (askingPermissions || MeshState.running.value || !Prefs(this).serviceEnabled) return
+        // Can be refused if the app is no longer in front; the next onResume tries again.
+        runCatching { MeshService.start(this) }
+            .onFailure { MeshLog.w("MainActivity", "could not start the mesh", it) }
     }
 
     /**
      * Nearby needs different permissions on every Android generation: Bluetooth runtime
      * permissions from 12, Wi-Fi neighbour awareness from 13, and plain location before that
-     * because BLE scanning used to imply it.
+     * because scanning used to imply it. The app never asks where the phone is.
      */
     private fun requiredPermissions(): List<String> = buildList {
-        add(Manifest.permission.ACCESS_FINE_LOCATION)
-        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             add(Manifest.permission.BLUETOOTH_SCAN)
             add(Manifest.permission.BLUETOOTH_ADVERTISE)
@@ -95,13 +138,18 @@ private enum class Tab(val label: String) { INBOX("Inbox"), WRITE("Write"), BOAR
 
 @Composable
 private fun MeshRoot(
+    vm: MeshViewModel,
+    onScan: () -> Unit,
     onRequestPermissions: () -> Unit,
     onBatterySettings: () -> Unit,
 ) {
-    val vm: MeshViewModel = viewModel()
     var tab by remember { mutableStateOf(Tab.INBOX) }
     val snackbar = remember { SnackbarHostState() }
     val toast by vm.toast.collectAsStateWithLifecycle()
+    val inbox by vm.inbox.collectAsStateWithLifecycle()
+    val notices by vm.notices.collectAsStateWithLifecycle()
+    val newMail = remember(inbox) { inbox.count { it.readAt == null } }
+    val newNotices = remember(notices) { notices.count { it.readAt == null } }
 
     LaunchedEffect(toast) {
         toast?.let {
@@ -109,6 +157,8 @@ private fun MeshRoot(
             vm.clearToast()
         }
     }
+
+    ReplyDialog(vm)
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -118,7 +168,16 @@ private fun MeshRoot(
                     NavigationBarItem(
                         selected = tab == entry,
                         onClick = { tab = entry },
-                        icon = { Icon(iconFor(entry), contentDescription = null) },
+                        icon = {
+                            val unread = when (entry) {
+                                Tab.INBOX -> newMail
+                                Tab.BOARD -> newNotices
+                                else -> 0
+                            }
+                            BadgedBox(badge = { if (unread > 0) UnreadBadge(unread) }) {
+                                Glyph(iconFor(entry), size = 24.dp, tint = LocalContentColor.current)
+                            }
+                        },
                         label = { Text(entry.label) },
                     )
                 }
@@ -128,7 +187,7 @@ private fun MeshRoot(
         val inner = Modifier.padding(padding)
         when (tab) {
             Tab.INBOX -> InboxScreen(vm, inner)
-            Tab.WRITE -> WriteScreen(vm, inner)
+            Tab.WRITE -> WriteScreen(vm, onScan, inner)
             Tab.BOARD -> BoardScreen(vm, inner)
             Tab.ME -> MeScreen(
                 vm = vm,
@@ -144,9 +203,15 @@ private fun MeshRoot(
 }
 
 @Composable
+private fun UnreadBadge(count: Int) = Badge(
+    Modifier.semantics { contentDescription = "$count unread" },
+    containerColor = MaterialTheme.colorScheme.primary,
+    contentColor = MaterialTheme.colorScheme.onPrimary,
+) { Text(if (count > 99) "99+" else count.toString()) }
+
 private fun iconFor(tab: Tab) = when (tab) {
-    Tab.INBOX -> Icons.Default.Email
-    Tab.WRITE -> Icons.Default.Send
-    Tab.BOARD -> Icons.Default.Notifications
-    Tab.ME -> Icons.Default.Person
+    Tab.INBOX -> Art.MAIL
+    Tab.WRITE -> Art.PEN
+    Tab.BOARD -> Art.BOARD
+    Tab.ME -> Art.PERSON
 }

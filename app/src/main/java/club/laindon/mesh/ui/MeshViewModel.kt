@@ -1,10 +1,16 @@
 package club.laindon.mesh.ui
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import club.laindon.mesh.MeshApp
 import club.laindon.mesh.core.Prefs
+import club.laindon.mesh.core.Rooms
+import club.laindon.mesh.data.Blocked
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.MeshRecord
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +38,9 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
 
     val contacts: StateFlow<List<Contact>> =
         mailbox.contactList().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val blocked: StateFlow<List<Blocked>> =
+        mailbox.blocked().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val held: StateFlow<Int> =
         mailbox.heldCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
@@ -71,27 +80,137 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
             .onFailure { _toast.value = it.message ?: "Could not queue that message" }
     }
 
-    fun postNotice(text: String) = viewModelScope.launch {
-        mailbox.postNotice(text)
-        _toast.value = "Posted to the board"
+    /** The message or notice being answered, or null. */
+    var answering by mutableStateOf<MeshRecord?>(null)
+        private set
+
+    var answer by mutableStateOf("")
+
+    var answerSending by mutableStateOf(false)
+        private set
+
+    /** Null puts it away. What was typed is kept only until something else is answered. */
+    fun startAnswer(record: MeshRecord?) {
+        if (record != null) {
+            if (record.id != lastAnswered) answer = ""
+            lastAnswered = record.id
+            if (record.readAt == null) markRead(record.id)
+        }
+        answering = record
+    }
+
+    private var lastAnswered = ""
+
+    fun sendAnswer() {
+        val to = answering ?: return
+        val text = answer.trim()
+        if (text.isEmpty() || answerSending) return
+        answerSending = true // off until it is stored, or a double tap sends it twice
+        viewModelScope.launch {
+            val sent = if (to.kind == MeshRecord.KIND_NOTICE) {
+                runCatching { mailbox.postNotice(text, Rooms.read(to).room, re = to.id) }
+            } else {
+                mailbox.reply(to, text)
+            }
+            sent.onSuccess {
+                answer = ""
+                answering = null
+                _toast.value = if (to.kind == MeshRecord.KIND_NOTICE) "Reply posted"
+                    else "Reply queued. It goes at the next meeting."
+            }.onFailure { _toast.value = it.message ?: "Could not send that reply" }
+            answerSending = false
+        }
+    }
+
+    fun postNotice(text: String, room: String) = viewModelScope.launch {
+        mailbox.postNotice(text, room)
+        _toast.value = "Posted in " + room
+    }
+
+    /** The room being read, or null for the list. Here, so that changing tabs does not lose it. */
+    var room by mutableStateOf<String?>(null)
+
+    /** A half-written notice stays with its own room. */
+    val drafts = mutableStateMapOf<String, String>()
+
+    var addedRooms by mutableStateOf(mailbox.addedRooms)
+        private set
+
+    /** Adds and opens it. False once the person has been told why not. */
+    fun addRoom(name: String): Boolean = mailbox.addRoom(name)
+        .onSuccess {
+            addedRooms = mailbox.addedRooms
+            room = it
+        }
+        .onFailure { _toast.value = it.message ?: "Could not add that room" }
+        .isSuccess
+
+    fun removeRoom(name: String) {
+        mailbox.removeRoom(name)
+        addedRooms = mailbox.addedRooms
+        room = null
     }
 
     fun addContact(code: String) = viewModelScope.launch {
-        mailbox.addContactFromString(code)
+        mailbox.addContactFromString(code, confirmed = true)
             .onSuccess { _toast.value = "Added " + it.name }
             .onFailure { _toast.value = it.message ?: "That code did not parse" }
     }
 
+    fun confirmContact(contact: Contact) = viewModelScope.launch {
+        mailbox.confirmContact(contact.mailboxId)
+        _toast.value = "Confirmed " + contact.name
+    }
+
     fun markRead(id: String) = viewModelScope.launch { mailbox.markRead(id) }
 
+    fun markAllRead(ids: List<String>) = viewModelScope.launch { mailbox.markAllRead(ids) }
+
+    fun delete(id: String) = viewModelScope.launch {
+        mailbox.delete(id)
+        _toast.value = "Deleted"
+    }
+
+    fun block(mailboxId: String) = viewModelScope.launch {
+        mailbox.block(mailboxId)
+        _toast.value = "Blocked"
+    }
+
+    fun unblock(person: Blocked) = viewModelScope.launch {
+        mailbox.unblock(person.mailboxId)
+        _toast.value = "Unblocked " + person.name
+    }
+
     fun republishKey() = viewModelScope.launch {
-        mailbox.publishKeyReg()
-        _toast.value = "Key announcement refreshed"
+        mailbox.announce()
+        _toast.value = "Key announcement is up to date"
+    }
+
+    var homeHub by mutableStateOf(mailbox.homeHub)
+        private set
+
+    fun chooseHomeHub(hub: String) = viewModelScope.launch {
+        mailbox.setHomeHub(hub)
+        homeHub = mailbox.homeHub
+        _toast.value = if (hub.isBlank()) "No home hub" else "Home hub set"
+    }
+
+    var copies by mutableStateOf(mailbox.copies)
+        private set
+
+    fun chooseCopies(n: Int) {
+        mailbox.copies = n
+        copies = mailbox.copies
+        _toast.value = "New messages start with " + copies + " copies"
     }
 
     fun sweep() = viewModelScope.launch {
         val n = mailbox.sweep()
         _toast.value = if (n == 0) "Nothing to clear" else "Cleared " + n + " records"
+    }
+
+    fun say(text: String) {
+        _toast.value = text
     }
 
     fun clearToast() {

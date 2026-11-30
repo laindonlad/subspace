@@ -3,9 +3,13 @@ package club.laindon.mesh.core
 import club.laindon.mesh.crypto.CryptoBox
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
+import club.laindon.mesh.data.Blocked
+import club.laindon.mesh.data.Candidate
 import club.laindon.mesh.data.ContactStore
 import club.laindon.mesh.data.MeshRecord
 import club.laindon.mesh.data.RecordStore
+import club.laindon.mesh.data.Refused
+import club.laindon.mesh.proto.Held
 import club.laindon.mesh.proto.Wire
 import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.flow.Flow
@@ -30,20 +34,36 @@ class Mailbox(
 
     val mailboxId: String get() = me.mailboxId
 
+    /** Called when something has just been written here. The node points this at its radios. */
+    @Volatile
+    var onQueued: () -> Unit = {}
+
+    /** Called with the kind when mail to us, or somebody else's notice, has just arrived. */
+    @Volatile
+    var onReceived: (kind: String) -> Unit = {}
+
     // ---- reading --------------------------------------------------------
 
     fun inbox(): Flow<List<MeshRecord>> = records.inbox(mailboxId)
     fun outbox(): Flow<List<MeshRecord>> = records.outbox(mailboxId)
-    fun notices(): Flow<List<MeshRecord>> = records.notices(System.currentTimeMillis())
+    fun notices(): Flow<List<MeshRecord>> = records.notices(System.currentTimeMillis(), BOARD_LIMIT)
     fun heldCount(): Flow<Int> = records.heldCount(System.currentTimeMillis())
     fun contactList(): Flow<List<Contact>> = contacts.all()
 
     suspend fun waitingFor(mailbox: String): Int =
         records.waitingFor(mailbox, System.currentTimeMillis())
 
-    suspend fun noticesNow(): List<MeshRecord> = records.noticesNow(System.currentTimeMillis())
+    suspend fun noticesNow(): List<MeshRecord> =
+        records.noticesNow(System.currentTimeMillis(), BOARD_LIMIT)
 
     suspend fun markRead(id: String) = records.markRead(id, System.currentTimeMillis())
+
+    suspend fun markAllRead(ids: List<String>) =
+        ids.chunked(500).forEach { records.markAllRead(it, System.currentTimeMillis()) }
+
+    /** Remove mail or a notice from this device. See [RecordStore.deleteForOwner]. */
+    suspend fun delete(id: String) =
+        records.deleteForOwner(id, mailboxId, System.currentTimeMillis())
 
     /** Roughly what the store is holding, against [courierCapBytes]. For a hub's status line. */
     suspend fun storedBytes(): Long = records.totalBytes()
@@ -56,6 +76,9 @@ class Mailbox(
 
     /** Seal a message to a contact, sign it, and drop it in the outbox. */
     suspend fun compose(to: Contact, text: String): Result<MeshRecord> {
+        if (contacts.isBlocked(to.mailboxId)) {
+            return Result.failure(IllegalStateException("You have blocked " + to.name + ". Unblock them first."))
+        }
         val sealed = CryptoBox.seal(text.toByteArray(Charsets.UTF_8), to.boxPublic)
         if (sealed.size > Wire.MAX_BODY_BYTES) {
             return Result.failure(IllegalArgumentException("Message too long for one record"))
@@ -68,19 +91,66 @@ class Mailbox(
         ).copy(text = text, origin = MeshRecord.ORIGIN_SELF, verified = true)
 
         records.insertIfNew(r)
+        onQueued()
         return Result.success(r)
     }
 
-    /** A hub broadcast: readable by everyone, signed so its source is provable. */
-    suspend fun postNotice(text: String, ttlDays: Int = 7): MeshRecord {
+    /** Answer a message, to whoever wrote it, starting with a line of what they said. */
+    suspend fun reply(to: MeshRecord, text: String): Result<MeshRecord> {
+        val sender = contacts.byId(to.from) ?: return Result.failure(
+            IllegalStateException("This device does not have that person's key yet, so it cannot reply.")
+        )
+        val quote = Rooms.snippet(to.text.orEmpty())
+        return compose(sender, if (quote.isEmpty()) text else "> " + quote + "\n" + text)
+    }
+
+    /**
+     * A broadcast to one room: readable by everyone, signed so its source is provable. [own] is false
+     * when somebody else wrote it, on the hub's web page: that is news to whoever runs the hub.
+     */
+    suspend fun postNotice(
+        text: String, room: String = Rooms.GENERAL, ttlDays: Int = 7, own: Boolean = true, re: String? = null,
+    ): MeshRecord {
+        val body = Rooms.body(room, text, re)
         val r = signed(
             to = MeshRecord.BROADCAST,
             kind = MeshRecord.KIND_NOTICE,
-            body = text.toByteArray(Charsets.UTF_8),
+            body = body.toByteArray(Charsets.UTF_8),
             ttlMillis = TimeUnit.DAYS.toMillis(ttlDays.toLong()),
-        ).copy(text = text, origin = MeshRecord.ORIGIN_SELF, verified = true)
+        ).copy(
+            text = body, origin = MeshRecord.ORIGIN_SELF, verified = true,
+            readAt = if (own) System.currentTimeMillis() else null,
+        )
         records.insertIfNew(r)
+        onQueued()
+        if (!own) onReceived(r.kind)
         return r
+    }
+
+    /** Rooms added here, which stay listed while empty. Nobody else sees one until it has a notice. */
+    val addedRooms: List<String> get() = prefs.rooms.lines().filter { it.isNotBlank() }
+
+    /** @return the room's name as it will be shown. */
+    fun addRoom(name: String): Result<String> {
+        val room = Rooms.clean(name)
+        val have = addedRooms
+        val already = (have + Rooms.GENERAL).firstOrNull { Rooms.same(it, room) }
+        return when {
+            room.isEmpty() -> Result.failure(IllegalArgumentException("A room needs a name"))
+            already != null -> Result.success(already)
+            have.size >= MAX_ADDED_ROOMS -> Result.failure(
+                IllegalStateException("You have added $MAX_ADDED_ROOMS rooms. Remove an empty one first.")
+            )
+            else -> {
+                prefs.rooms = (have + room).joinToString("\n")
+                Result.success(room)
+            }
+        }
+    }
+
+    /** Stop listing a room while it is empty. Nothing in it is deleted. */
+    fun removeRoom(name: String) {
+        prefs.rooms = addedRooms.filterNot { Rooms.same(it, name) }.joinToString("\n")
     }
 
     /**
@@ -88,17 +158,130 @@ class Mailbox(
      * mailbox ID really is the hash of those keys, so a key reaches people without a directory.
      * The club's signature over the same record is what later turns this into a vouched identity.
      */
-    suspend fun publishKeyReg(): MeshRecord {
+    private suspend fun publishKeyReg() {
         val name = prefs.displayName.ifBlank { me.shortCode }
         val body = me.signPublic + me.boxPublic + name.toByteArray(Charsets.UTF_8)
-        val r = signed(
-            to = MeshRecord.BROADCAST,
-            kind = MeshRecord.KIND_KEYREG,
-            body = body,
-            ttlMillis = TimeUnit.DAYS.toMillis(365),
-        ).copy(text = name, origin = MeshRecord.ORIGIN_SELF, verified = true)
+        publishOnce(MeshRecord.KIND_KEYREG, body, name, KEYREG_TTL_MS, RENEW_KEYREG_MS)
+    }
+
+    /** "This is a hub." Only hubs say so. It does not say where it is. */
+    private suspend fun publishHub() {
+        if (!prefs.isHub) return
+        publishOnce(MeshRecord.KIND_HUB, "{}".toByteArray(Charsets.UTF_8), "", HUB_TTL_MS, RENEW_HUB_MS)
+    }
+
+    /** Use the announcement already out there, unless it says something else or is running out. */
+    private suspend fun publishOnce(kind: String, body: ByteArray, text: String, ttl: Long, renew: Long) {
+        val now = System.currentTimeMillis()
+        val current = records.ownOfKind(mailboxId, kind, now).firstOrNull()
+        if (current != null && current.body.contentEquals(body) && current.expires > now + renew) return
+        val r = signed(MeshRecord.BROADCAST, kind, body, ttl)
+            .copy(text = text, origin = MeshRecord.ORIGIN_SELF, verified = true)
         records.insertIfNew(r)
-        return r
+        dropSuperseded()
+    }
+
+    /** Only the newest announcement of each kind from each person is worth keeping. */
+    private suspend fun dropSuperseded() {
+        records.stubSuperseded(stubUntil())
+        records.deleteSuperseded()
+    }
+
+    /** Everything this device should have announced, brought up to date. Cheap when it already is. */
+    suspend fun announce() {
+        publishKeyReg()
+        publishHub()
+        publishHomeHub()
+    }
+
+    // ---- copies ---------------------------------------------------------
+
+    /** Copies each message written here from now on starts with. Anything not offered is the default. */
+    var copies: Int
+        get() = prefs.copies.takeIf { it in COPY_CHOICES } ?: SHARES
+        set(v) { prefs.copies = v }
+
+    // ---- home hub -------------------------------------------------------
+
+    val homeHub: String get() = prefs.homeHub
+
+    /** Choose the hub this person collects from, or blank for none. */
+    suspend fun setHomeHub(hub: String) {
+        if (hub == prefs.homeHub) return
+        val now = System.currentTimeMillis()
+        records.ownOfKind(mailboxId, MeshRecord.KIND_HOMEHUB, now).forEach { finish(it.id) }
+        prefs.homeHub = hub
+        prefs.homeHubAt = now
+        publishHomeHub()
+        onQueued()
+    }
+
+    /**
+     * Tell the hubs, and the people, whose address the owner has checked. Sealed to each, so a phone
+     * carrying it cannot read it. Hubs use it to send mail the right way, and so do friends' phones,
+     * before their message has reached any hub. Unconfirmed names get nothing: until the club
+     * signs keys, anyone can call themselves a hub, or a friend.
+     *
+     * The hubs' copy also carries who we have blocked, so they can drop that mail for us.
+     */
+    private suspend fun publishHomeHub() {
+        val now = System.currentTimeMillis()
+        fun current(at: Long, set: Boolean) = at > 0 && (set || now - at <= HUB_TTL_MS)
+        val blocked = contacts.blockedNow().map { it.mailboxId }.sorted().take(Wire.MAX_REFUSED)
+        val tellHome = current(prefs.homeHubAt, prefs.homeHub.isNotBlank())
+        val tellBlocked = blocked.isNotEmpty() || current(prefs.blockedAt, false)
+        if (!tellHome && !tellBlocked) return
+
+        val told = records.ownOfKind(mailboxId, MeshRecord.KIND_HOMEHUB, now).map { it.to }.toSet()
+        val statement = Wire.HomeHub(
+            mailboxId, me.signPublic, me.boxPublic, prefs.homeHub, now,
+            me.sign(Wire.homeHubBytes(mailboxId, prefs.homeHub, now)),
+        )
+        // Always inside a hub's copy once there is a list, and never in a friend's.
+        val refuse = if (!tellBlocked) null
+            else Wire.Refuse(now, blocked, me.sign(Wire.refuseBytes(mailboxId, now, blocked)))
+        trustedHubs().filter { it.mailboxId !in told }.forEach { sealStatement(statement, it, refuse) }
+        if (tellHome) {
+            trustedPeople().filter { it.mailboxId !in told }.forEach { sealStatement(statement, it) }
+        }
+    }
+
+    private suspend fun trustedHubs(): List<Contact> = trusted().filter { it.isHub }.take(MAX_HUBS_TOLD)
+
+    private suspend fun trustedPeople(): List<Contact> = trusted().filter { !it.isHub }.take(MAX_PEOPLE_TOLD)
+
+    private suspend fun trusted(): List<Contact> {
+        val blocked = contacts.blockedNow().map { it.mailboxId }.toSet()
+        return contacts.allNow().filter { it.trusted && it.mailboxId != mailboxId && it.mailboxId !in blocked }
+    }
+
+    private suspend fun sealStatement(statement: Wire.HomeHub, to: Contact, refuse: Wire.Refuse? = null) {
+        val r = signed(
+            to.mailboxId, MeshRecord.KIND_HOMEHUB,
+            CryptoBox.seal(statement.encode(refuse), to.boxPublic), HUB_TTL_MS,
+        ).copy(origin = MeshRecord.ORIGIN_SELF, verified = true)
+        records.insertIfNew(r)
+    }
+
+    /**
+     * Learning where someone collects. A hub takes it from anyone and passes it to the hubs its
+     * operator has checked. A phone takes it only from the person themselves, and passes it to nobody.
+     */
+    private suspend fun acceptHomeHub(record: MeshRecord) {
+        val opened = me.open(record.body) ?: return
+        val s = Wire.homeHubFrom(opened) ?: return
+        if (prefs.isHub && record.from == s.who) Wire.refuseFrom(opened, s)?.let { acceptRefuse(s.who, it) }
+        if (!prefs.isHub && (record.from != s.who || contacts.isBlocked(s.who))) return
+        if (s.who == mailboxId || s.at > System.currentTimeMillis() + CLOCK_SLACK_MS) return
+        val known = contacts.byId(s.who)
+            ?: Contact(s.who, Identity.shortCodeFor(s.who), s.signPublic, s.boxPublic)
+        if (s.at <= known.homeHubAt) return
+        val isNew = contacts.byId(s.who) == null
+        contacts.put(known.copy(homeHub = s.hub.ifBlank { null }, homeHubAt = s.at))
+        if (isNew) recheck(s.who)
+        if (!prefs.isHub) return
+        trustedHubs().filter { it.mailboxId != record.from && it.mailboxId != s.who }
+            .forEach { sealStatement(s, it) }
     }
 
     private fun signed(to: String, kind: String, body: ByteArray, ttlMillis: Long): MeshRecord {
@@ -108,13 +291,25 @@ class Mailbox(
         val sig = me.sign(Wire.canonicalBytes(id, to, mailboxId, created, expires, kind, body))
         return MeshRecord(
             id = id, to = to, from = mailboxId,
-            created = created, expires = expires, kind = kind, body = body, sig = sig,
+            created = created, expires = expires, kind = kind, body = body, sig = sig, shares = copies,
         )
+    }
+
+    /**
+     * A hub being asked to drop mail to someone from people they have blocked. Not passed on to
+     * other hubs: who somebody has blocked goes only where they chose to send it.
+     */
+    private suspend fun acceptRefuse(owner: String, list: Wire.Refuse) {
+        if (list.at > System.currentTimeMillis() + CLOCK_SLACK_MS || list.at <= contacts.refusedAt(owner)) return
+        contacts.clearRefused(owner)
+        (list.senders + "").forEach { contacts.putRefused(Refused(owner, it, list.at)) }
+        list.senders.forEach { sender -> records.carriedBetween(sender, owner).forEach { finish(it) } }
     }
 
     // ---- taking records in ---------------------------------------------
 
-    enum class Ingest { NEW, DUPLICATE, REJECTED }
+    /** DROPPED is ours to refuse: not kept, not answered, and remembered so it is not sent again. */
+    enum class Ingest { NEW, DUPLICATE, REJECTED, DROPPED }
 
     /**
      * Accept one record from a peer. Idempotent, order-independent and safe to call with the
@@ -124,6 +319,12 @@ class Mailbox(
         val now = System.currentTimeMillis()
         if (incoming.expires <= now) return Ingest.REJECTED
         if (records.exists(incoming.id)) return Ingest.DUPLICATE
+
+        // Its receipt got here first: somebody else has already delivered it.
+        if (incoming.to != mailboxId && records.receiptsFor(incoming.id).any { it.verified && it.from == incoming.to }) {
+            finish(incoming.id)
+            return Ingest.DUPLICATE
+        }
 
         // keyreg is self-proving: the mailbox ID must be the hash of the keys it carries.
         if (incoming.kind == MeshRecord.KIND_KEYREG) return ingestKeyReg(incoming)
@@ -139,10 +340,31 @@ class Mailbox(
         }
 
         val mine = incoming.to == mailboxId
-        var stored = incoming.copy(courier = !mine, verified = verified)
+        // Nobody is ever given more than half, so a larger claim is not to be believed.
+        var stored = incoming.copy(
+            courier = !mine, verified = verified, shares = incoming.shares.coerceIn(1, MAX_SHARES / 2),
+        )
 
         if (mine && incoming.kind == MeshRecord.KIND_MAIL) {
             me.open(incoming.body)?.let { stored = stored.copy(text = String(it, Charsets.UTF_8)) }
+        }
+
+        // No receipt: someone blocked is told nothing. Our own stub is enough to stop it being sent
+        // here again, and a hub's stub looks to the sender's phone like any other mail it is holding.
+        val unwanted = incoming.kind == MeshRecord.KIND_MAIL && (
+            if (mine) contacts.isBlocked(incoming.from)
+            else prefs.isHub && contacts.isRefused(incoming.to, incoming.from)
+        )
+        if (unwanted) {
+            finish(incoming.id)
+            return Ingest.DROPPED
+        }
+
+        if (mine && incoming.kind == MeshRecord.KIND_HOMEHUB) {
+            acceptHomeHub(incoming)
+            if (!contacts.isBlocked(incoming.from)) issueReceipt(incoming)
+            finish(incoming.id)
+            return Ingest.NEW
         }
 
         records.insertIfNew(stored)
@@ -150,8 +372,15 @@ class Mailbox(
         when (incoming.kind) {
             // Mail that has reached its owner is acknowledged, which frees every copy of it.
             MeshRecord.KIND_MAIL -> if (mine) issueReceipt(incoming)
-            MeshRecord.KIND_RECEIPT -> applyReceipt(incoming)
+            MeshRecord.KIND_RECEIPT -> applyReceipt(stored)
+            MeshRecord.KIND_HUB -> if (verified) applyHub(stored)
         }
+        val news = when (incoming.kind) {
+            MeshRecord.KIND_MAIL -> mine
+            MeshRecord.KIND_NOTICE -> incoming.from != mailboxId && !contacts.isBlocked(incoming.from)
+            else -> false
+        }
+        if (news) onReceived(incoming.kind)
         return Ingest.NEW
     }
 
@@ -165,10 +394,12 @@ class Mailbox(
         if (!CryptoBox.verify(Wire.canonicalBytes(r), r.sig, signPk)) return Ingest.REJECTED
 
         records.insertIfNew(r.copy(courier = true, verified = true, text = name))
+        dropSuperseded()
         if (r.from != mailboxId && contacts.byId(r.from) == null) {
             contacts.put(
                 Contact(r.from, name.ifBlank { Identity.shortCodeFor(r.from) }, signPk, boxPk)
             )
+            recheck(r.from)
         }
         return Ingest.NEW
     }
@@ -184,21 +415,70 @@ class Mailbox(
         records.insertIfNew(r)
     }
 
+    /**
+     * Only the recipient can say something arrived. Acting on an unproven receipt would let anyone
+     * who has seen a record's id destroy every copy of it; [recheck] acts on it once the key is known.
+     */
     private suspend fun applyReceipt(receipt: MeshRecord) {
-        val ref = receipt.ref ?: return
-        records.markDelivered(ref, System.currentTimeMillis())
-        records.dropCourierCopy(ref)
+        if (!receipt.verified) return
+        val about = records.byId(receipt.ref ?: return) ?: return
+        if (about.to != receipt.from) return
+        if (about.from == mailboxId) {
+            records.markDelivered(about.id, System.currentTimeMillis())
+        } else {
+            records.putStub(about.id, stubUntil())
+            records.dropCourierCopy(about.id)
+        }
     }
+
+    private suspend fun applyHub(r: MeshRecord) {
+        dropSuperseded()
+        if (records.byId(r.id) == null) return // a newer one is already here
+        val c = contacts.byId(r.from) ?: return
+        contacts.put(c.copy(isHub = true))
+    }
+
+    /** A key has arrived after things its owner signed: check them now, and act on them. */
+    private suspend fun recheck(from: String) {
+        val key = contacts.byId(from)?.signPublic ?: return
+        records.unverifiedFrom(from).forEach { r ->
+            if (!CryptoBox.verify(Wire.canonicalBytes(r), r.sig, key)) {
+                MeshLog.w(TAG, "late key shows " + r.id + " was not from " + from)
+                records.deleteById(r.id)
+                return@forEach
+            }
+            records.markVerified(r.id)
+            when (r.kind) {
+                MeshRecord.KIND_RECEIPT -> applyReceipt(r.copy(verified = true))
+                MeshRecord.KIND_HUB -> applyHub(r)
+            }
+        }
+    }
+
+    /** Remove a record and remember its id, so that no peer can hand it back. */
+    private suspend fun finish(id: String) {
+        records.putStub(id, stubUntil())
+        records.deleteById(id)
+    }
+
+    private fun stubUntil(): Long = System.currentTimeMillis() + STUB_MS
 
     // ---- housekeeping ---------------------------------------------------
 
     /** Expire old records, then shed other people's mail until we are back under the cap. */
     suspend fun sweep(): Int {
-        val pruned = records.pruneExpired(System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        records.stubExpired(now, stubUntil())
+        val pruned = records.pruneExpired(now)
+        records.pruneStubs(now)
+        dropSuperseded()
+        forget(now)
+        announce()
         var dropped = 0
         val cap = prefs.courierCapBytes
         if (records.totalBytes() > cap) {
             for (r in records.oldestCourier(500)) {
+                // No stub: this was not finished with, and may be carried again when there is room.
                 records.deleteById(r.id)
                 dropped++
                 if (records.totalBytes() <= cap) break
@@ -210,10 +490,26 @@ class Mailbox(
         return pruned + dropped
     }
 
+    /** Where people collect, and where this phone has been, kept only while it is of use. */
+    private suspend fun forget(now: Long) {
+        records.pruneHanded()
+        contacts.forgetRefused(now - HOME_HUB_MEMORY_MS)
+        contacts.allNow().forEach { c ->
+            var kept = c
+            if (c.lastMet > 0 && now - c.lastMet > Routes.VISIT_MEMORY_MS) kept = kept.copy(lastMet = 0)
+            if (c.homeHub != null && now - c.homeHubAt > HOME_HUB_MEMORY_MS) kept = kept.copy(homeHub = null)
+            if (kept != c) contacts.put(kept)
+        }
+    }
+
     // ---- contacts -------------------------------------------------------
 
-    /** Parse the payload of a QR code: subspace:1:mailbox:signPk:boxPk:name */
-    suspend fun addContactFromString(s: String): Result<Contact> {
+    /**
+     * Parse the payload of a QR code: subspace:1:mailbox:signPk:boxPk:name
+     *
+     * @param confirmed true when a person entered the code, false when a radio handed it to us.
+     */
+    suspend fun addContactFromString(s: String, confirmed: Boolean): Result<Contact> {
         val parts = s.trim().split(":")
         if (parts.size < 5 || parts[0] != "subspace") {
             return Result.failure(IllegalArgumentException("Not a Subspace contact code"))
@@ -226,13 +522,73 @@ class Mailbox(
             if (Identity.mailboxIdFor(signPk, boxPk) != mailbox) {
                 Result.failure(IllegalArgumentException("Keys do not match the mailbox ID"))
             } else {
-                val c = Contact(mailbox, name, signPk, boxPk)
+                // Entering a code for someone already met must not lose what we know of them.
+                val known = contacts.byId(mailbox)
+                val c = known?.copy(name = name, confirmed = known.confirmed || confirmed)
+                    ?: Contact(mailbox, name, signPk, boxPk, confirmed = confirmed)
                 contacts.put(c)
+                if (known == null) recheck(mailbox)
+                if (confirmed) publishHomeHub()
                 Result.success(c)
             }
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    /** The person using this device has checked the full address with its owner. */
+    suspend fun confirmContact(mailboxId: String): Contact? =
+        contacts.byId(mailboxId)?.copy(confirmed = true)?.also {
+            contacts.put(it)
+            publishHomeHub()
+        }
+
+    /** A peer has proved who it is. Hubs do not keep a record of who visited. */
+    suspend fun met(mailboxId: String, isHub: Boolean) {
+        val c = contacts.byId(mailboxId) ?: return
+        val visit = isHub && !prefs.isHub
+        if (!visit && c.isHub == isHub) return
+        contacts.put(
+            c.copy(isHub = isHub, lastMet = if (visit) System.currentTimeMillis() else c.lastMet)
+        )
+        if (isHub && !c.isHub) publishHomeHub()
+    }
+
+    // ---- the block list -------------------------------------------------
+
+    fun blocked(): Flow<List<Blocked>> = contacts.blocked()
+
+    suspend fun blockedNow(): List<Blocked> = contacts.blockedNow()
+
+    /**
+     * Stop showing or keeping anything this person writes. Mail and notices already here are hidden,
+     * not deleted, so undoing it brings them back. It is about what the owner reads: this device
+     * still meets theirs, carries their mail to other people and passes on their notices.
+     */
+    suspend fun block(id: String) {
+        if (id == mailboxId || id == MeshRecord.BROADCAST) return
+        val name = contacts.byId(id)?.name ?: runCatching { Identity.shortCodeFor(id) }.getOrDefault(id)
+        contacts.block(Blocked(id, name, System.currentTimeMillis()))
+        // Whatever of ours has not left yet is not for them now: where we collect, and receipts.
+        val now = System.currentTimeMillis()
+        records.ownOfKind(mailboxId, MeshRecord.KIND_RECEIPT, now).filter { it.to == id }.forEach { finish(it.id) }
+        restateBlocked(now)
+    }
+
+    suspend fun unblock(id: String) {
+        contacts.unblock(id)
+        restateBlocked(System.currentTimeMillis())
+    }
+
+    /** Tell our hubs the list as it now is, instead of anything older still waiting to go. */
+    private suspend fun restateBlocked(now: Long) {
+        prefs.blockedAt = now
+        val blocked = contacts.blockedNow().map { it.mailboxId }.toSet()
+        records.ownOfKind(mailboxId, MeshRecord.KIND_HOMEHUB, now)
+            .filter { it.to in blocked || contacts.byId(it.to)?.isHub == true }
+            .forEach { finish(it.id) }
+        publishHomeHub()
+        onQueued()
     }
 
     suspend fun contact(mailboxId: String): Contact? = contacts.byId(mailboxId)
@@ -250,42 +606,250 @@ class Mailbox(
     // ---- what a peer should get -----------------------------------------
 
     /**
-     * Choose what to hand this peer, given the ids it says it already holds.
-     *
-     * A hub is the mailbox of record, so it takes everything. A personal phone gets its own mail,
-     * the public records (notices, receipts, key announcements), and, if we are a hub ourselves,
-     * a small courier load to carry onward.
+     * A copy for the peer to carry: its band if it is nearer the destination, how many shares go with
+     * the copy, and whether they come out of ours.
      */
-    suspend fun recordsFor(
+    class Copy(val band: Int?, val shares: Int, val spend: Boolean)
+
+    /** One meeting's load: the records, and which of them are copies to carry. */
+    class Load(val records: List<MeshRecord>, val copies: Map<String, Copy>)
+
+    /**
+     * Choose what to hand this peer, given what it says it already holds.
+     *
+     * A hub is the mailbox of record, so it takes everything undelivered. A phone gets its own
+     * mail, the public records, receipts for things it holds, and a limited courier load.
+     *
+     * @param carry destinations the peer says it is nearer to than we are, with its band for each.
+     */
+    suspend fun loadFor(
         peer: String,
         peerIsHub: Boolean,
-        peerHas: Set<String>,
-    ): List<MeshRecord> {
+        peerHas: Held,
+        carry: Map<String, Int>,
+    ): Load {
         val now = System.currentTimeMillis()
-        val out = LinkedHashMap<String, MeshRecord>()
-
-        val base = if (peerIsHub) records.everything(now, HUB_BATCH)
-            else records.forPeer(peer, now, PEER_BATCH)
-        base.forEach { if (it.id !in peerHas) out[it.id] = it }
-
-        if (!peerIsHub && prefs.isHub) {
-            records.courierLoadFor(peer, now, COURIER_HANDOFF)
-                .forEach { if (it.id !in peerHas) out[it.id] = it }
+        if (peerIsHub) {
+            return Load(fetch(records.idsForHub(mailboxId, now).filter { it !in peerHas }.take(MEETING_LIMIT)), emptyMap())
         }
-        return out.values.toList()
+        val copies = courierLoad(peer, peerHas, carry, now)
+        val wanted = LinkedHashSet<String>()
+        wanted += records.idsForPeer(peer, now).filter { it !in peerHas }
+        wanted += records.receiptRefs(now).filter { it.id !in peerHas && it.ref?.let { ref -> ref in peerHas } == true }.map { it.id }
+        // Public records must not crowd out the mail, however many announcements there are.
+        val base = wanted.filter { it !in copies }.take(MEETING_LIMIT - copies.size)
+        return Load(fetch(base + copies.keys, copies), copies)
     }
+
+    /** As they are to be sent: our own count of shares stays here, and the peer's goes with the copy. */
+    private suspend fun fetch(ids: List<String>, copies: Map<String, Copy> = emptyMap()): List<MeshRecord> =
+        ids.mapNotNull { id -> records.byId(id)?.copy(shares = copies[id]?.shares ?: 1) }
+
+    /**
+     * Which of other people's mail this phone should carry.
+     *
+     * Each message starts with [copies], 16 unless its writer chose more. A phone gives half of what it has left to whoever
+     * passes, and once it is down to one it keeps that for the recipient or a hub. So one busy phone
+     * can spread a message for someone who meets nobody else, and the number still has a limit.
+     *
+     * Mail with a known destination also goes to a phone nearer it than the nearest copy we know of,
+     * shares or no shares. A hub has none: it loads a few phones a day.
+     */
+    private suspend fun courierLoad(
+        peer: String,
+        peerHas: Held,
+        carry: Map<String, Int>,
+        now: Long,
+    ): Map<String, Copy> {
+        val hub = prefs.isHub
+        val people = contacts.allNow().associateBy { it.mailboxId }
+        val hubs = people.filterValues { it.isHub }
+        val towards = LinkedHashMap<String, Copy>()
+        val spare = ArrayList<Candidate>()
+
+        for (c in candidatesFor(peer, now)) {
+            if (c.id in peerHas) continue
+            val dest = destination(c, people)
+            if (dest == mailboxId) continue // home already: it waits here for its owner
+
+            val theirs = dest?.let { carry[it] }
+            val fresh = now - c.reachedAt <= PROGRESS_LASTS_MS
+            val best = dest?.let { minOf(bandTo(it, hubs, now), if (fresh) c.reached else Routes.NOWHERE) }
+            if (theirs != null && best != null && theirs < best && (hub || c.already || c.copies < NEARER_COPIES)) {
+                towards[c.id] = share(c, theirs)
+                continue
+            }
+            val give = if (hub) c.copies < (if (dest == null) HUB_COPIES_PER_DAY else SPARE_COPIES) else c.shares > 1
+            // Someone given a copy before who no longer has it may have it again.
+            if (give || (c.already && (hub || c.origin == MeshRecord.ORIGIN_SELF))) spare += c
+        }
+
+        val out = LinkedHashMap<String, Copy>()
+        towards.entries.take(COURIER_HANDOFF).forEach { out[it.key] = it.value }
+        spare.sortedBy { it.copies }.take(COURIER_HANDOFF - out.size).forEach { out[it.id] = share(it, null) }
+        return out
+    }
+
+    private fun share(c: Candidate, band: Int?): Copy {
+        val spend = !prefs.isHub && c.shares > 1 && !c.already
+        return Copy(band, if (spend) c.shares / 2 else 1, spend)
+    }
+
+    private suspend fun candidatesFor(peer: String, now: Long): List<Candidate> = records.candidates(
+        peer, mailboxId, now, if (prefs.isHub) now - COPY_WINDOW_MS else 0L,
+    )
+
+    /** The hub a record is heading for, noted on it so whoever carries it knows too. */
+    private suspend fun destination(c: Candidate, people: Map<String, Contact>): String? {
+        val to = people[c.dest]
+        val dest = if (to?.isHub == true) c.dest else to?.homeHub ?: c.via
+        if (dest != null && dest != c.via) records.setVia(c.id, dest)
+        return dest
+    }
+
+    private fun bandTo(dest: String, hubs: Map<String, Contact>, now: Long): Int =
+        if (prefs.isHub) Routes.hubBand(mailboxId, dest)
+        else Routes.phoneBand(hubs[dest]?.lastMet ?: 0, now)
+
+    private suspend fun hubs(): Map<String, Contact> =
+        contacts.allNow().filter { it.isHub }.associateBy { it.mailboxId }
+
+    /** Where our mail for other people is heading, and how near to each hub we are. */
+    suspend fun routesFor(peer: String, peerHas: Held): Map<String, Int> {
+        val now = System.currentTimeMillis()
+        val people = contacts.allNow().associateBy { it.mailboxId }
+        val hubs = people.filterValues { it.isHub }
+        return candidatesFor(peer, now).filter { it.id !in peerHas }
+            .mapNotNull { destination(it, people) }.filter { it != mailboxId }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
+            .take(Wire.ROUTES_PAGE).associate { it.key to bandTo(it.key, hubs, now) }
+    }
+
+    /** Of a peer's routes, those we are nearer to. All it learns from us is these. */
+    suspend fun carryAnswer(theirs: Map<String, Int>): Map<String, Int> {
+        if (prefs.isHub) return emptyMap()
+        val now = System.currentTimeMillis()
+        val hubs = hubs()
+        return theirs.keys.associateWith { bandTo(it, hubs, now) }
+            .filter { (dest, band) -> band < Routes.UNKNOWN && band < theirs.getValue(dest) }
+    }
+
+    /**
+     * Part delivery: for records the peer holds too, how near home a copy has got. Holders further
+     * back then stop relaying to other phones. They keep their copy, and still give it to a hub or
+     * the recipient, so a false claim slows one copy for a day and loses nothing.
+     */
+    suspend fun progressFor(peer: String, peerIsHub: Boolean, peerHas: Held): Map<String, Pair<Int, Int>> {
+        val now = System.currentTimeMillis()
+        val hubs = hubs()
+        val out = HashMap<String, Pair<Int, Int>>()
+        for (r in records.routed(now)) {
+            if (r.id !in peerHas) continue
+            if (peerIsHub) noteAtHub(r.id, r.via, peer, hubs, now)
+            val age = now - r.reachedAt
+            if (r.reached < Routes.UNKNOWN && age in 0..PROGRESS_LASTS_MS && out.size < Wire.PROGRESS_PAGE) {
+                out[r.id] = r.reached to TimeUnit.MILLISECONDS.toMinutes(age).toInt()
+            }
+        }
+        return out
+    }
+
+    private suspend fun noteAtHub(id: String, via: String, hub: String, hubs: Map<String, Contact>, now: Long) {
+        val band = Routes.hubBand(hub, via)
+        if (band < Routes.UNKNOWN) records.noteReached(id, band, now, now - PROGRESS_LASTS_MS)
+    }
+
+    suspend fun noteProgress(entries: Map<String, Pair<Int, Int>>) {
+        val now = System.currentTimeMillis()
+        entries.forEach { (id, e) ->
+            val at = now - TimeUnit.MINUTES.toMillis(e.second.toLong())
+            if (e.first < Routes.UNKNOWN && now - at <= PROGRESS_LASTS_MS) {
+                records.noteReached(id, e.first, at, now - PROGRESS_LASTS_MS)
+            }
+        }
+    }
+
+    /** The peer says the whole load arrived. Only now do the copies count. */
+    suspend fun confirmSent(peer: String, peerIsHub: Boolean, load: Load) {
+        val now = System.currentTimeMillis()
+        load.copies.forEach { (id, copy) ->
+            records.markHanded(id, peer, now)
+            if (copy.spend) records.spendShares(id, copy.shares)
+            copy.band?.let { records.noteReached(id, it, now, now - PROGRESS_LASTS_MS) }
+        }
+        if (peerIsHub) {
+            val hubs = hubs()
+            load.records.forEach { r -> r.via?.let { noteAtHub(r.id, it, peer, hubs, now) } }
+        }
+    }
+
+    /** Mail to pass on has arrived, so look for the next carrier now. At most once a minute. */
+    fun relayNow() {
+        val now = System.currentTimeMillis()
+        if (now - lastRelay < RELAY_EVERY_MS) return
+        lastRelay = now
+        onQueued()
+    }
+
+    @Volatile
+    private var lastRelay = 0L
 
     suspend fun heldIds(): List<String> = records.heldIds(System.currentTimeMillis(), HAVE_LIST_LIMIT)
 
-    private companion object {
-        const val TAG = "Mailbox"
+    companion object {
+        private const val TAG = "Mailbox"
+
+        /**
+         * Newest notices read for the board. They are sorted into rooms afterwards, so this is high:
+         * a low one would let a busy room push a quiet one off the board.
+         */
+        const val BOARD_LIMIT = 1_000
+
+        private const val MAX_ADDED_ROOMS = 50
 
         /** How much of other people's mail a hub pushes onto a passing phone in one meeting. */
-        const val COURIER_HANDOFF = 50
+        const val COURIER_HANDOFF = 255
 
-        /** Caps on one exchange, so a long-separated pair of hubs does not sync forever. */
-        const val HUB_BATCH = 1000
-        const val PEER_BATCH = 500
-        const val HAVE_LIST_LIMIT = 4000
+        /** Records one side sends, and the other accepts, in one meeting. The rest wait for the next. */
+        const val MEETING_LIMIT = 400
+
+        /** Ids the peer is told of at the start of a meeting: one frame of a filter, or ten of a list. */
+        const val HAVE_LIST_LIMIT = 8000
+
+        /** Copies of a message its writer's phone starts with, counting the one it keeps. */
+        const val SHARES = 16
+
+        /** The most a writer may choose instead. Every device believes up to half of it. */
+        const val MAX_SHARES = 32
+        val COPY_CHOICES = listOf(SHARES, 24, MAX_SHARES)
+
+        /** Phones one phone gives a message to because they are nearer where it is going. */
+        const val NEARER_COPIES = 8
+
+        /** Phones a hub gives a message to in a day. */
+        const val HUB_COPIES_PER_DAY = 8
+        private val COPY_WINDOW_MS = TimeUnit.DAYS.toMillis(1)
+
+        /** The same, when the destination is known but nobody nearer to it is passing. */
+        const val SPARE_COPIES = 2
+
+        /** How long a part delivery holds others back before they try again. */
+        private val PROGRESS_LASTS_MS = TimeUnit.DAYS.toMillis(1)
+
+        private const val RELAY_EVERY_MS = 60_000L
+
+        /** How long a deleted or delivered record is remembered by its id. */
+        private val STUB_MS = TimeUnit.DAYS.toMillis(30)
+
+        private val KEYREG_TTL_MS = TimeUnit.DAYS.toMillis(365)
+        private val RENEW_KEYREG_MS = TimeUnit.DAYS.toMillis(30)
+        private val HUB_TTL_MS = TimeUnit.DAYS.toMillis(30)
+        private val RENEW_HUB_MS = TimeUnit.DAYS.toMillis(10)
+
+        /** A home hub is restated every 30 days, so silence this long means it is out of date. */
+        private val HOME_HUB_MEMORY_MS = TimeUnit.DAYS.toMillis(90)
+        private val CLOCK_SLACK_MS = TimeUnit.DAYS.toMillis(1)
+        private const val MAX_HUBS_TOLD = 20
+        private const val MAX_PEOPLE_TOLD = 100
     }
 }

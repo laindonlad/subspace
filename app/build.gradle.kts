@@ -82,8 +82,9 @@ dependencies {
     // is why :core also has an RFCOMM transport for reaching a PC hub.
     implementation("com.google.android.gms:play-services-nearby:19.3.0")
 
-    // Mailbox code as a QR image.
+    // Mailbox code as a QR image, and the camera that reads somebody else's. Both work offline.
     implementation("com.google.zxing:core:3.5.3")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 
     // BouncyCastle (crypto) and NanoHTTPD (the noticeboard page) arrive through :core, which
     // exposes them as `api` because both platforms need the same ones.

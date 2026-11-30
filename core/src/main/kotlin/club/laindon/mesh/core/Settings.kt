@@ -19,4 +19,19 @@ interface Settings {
 
     /** Default expiry for new mail, in days. */
     var expiryDays: Int
+
+    /** Copies a message written here starts with: one of [Mailbox.COPY_CHOICES]. */
+    var copies: Int
+
+    /** Mailbox ID of the hub this person collects from. Blank means none: opt-in. */
+    var homeHub: String
+
+    /** When [homeHub] was last changed. Zero means it never has been. */
+    var homeHubAt: Long
+
+    /** When the block list last changed. Zero means it never has. */
+    var blockedAt: Long
+
+    /** Noticeboard rooms added on this device, one to a line. */
+    var rooms: String
 }

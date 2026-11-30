@@ -19,7 +19,7 @@ import java.net.NetworkInterface
  * random password on a cold evening. The alternative, a normal tethering hotspot with a fixed
  * name, cannot be set programmatically and has to be configured by hand on the hub phone.
  *
- * Needs ACCESS_FINE_LOCATION (and NEARBY_WIFI_DEVICES on Android 13+) granted, and Android 8.0
+ * Needs NEARBY_WIFI_DEVICES granted (ACCESS_FINE_LOCATION before Android 13), and Android 8.0
  * or newer. On older phones the hub still works for app users, just without the web page.
  */
 @RequiresApi(Build.VERSION_CODES.O)
@@ -54,7 +54,8 @@ class LocalHotspot(context: Context) {
                     override fun onFailed(reason: Int) {
                         reservation = null
                         MeshState.setHotspot(null)
-                        onError("Hotspot failed (reason " + reason + ") - check Wi-Fi and location are on")
+                        val on = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) "Wi-Fi and location are" else "Wi-Fi is"
+                        onError("Hotspot failed (reason " + reason + ") - check $on on")
                     }
                 },
                 null,

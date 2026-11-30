@@ -12,37 +12,89 @@ import kotlinx.coroutines.flow.Flow
  *  - [insertIfNew] is append-only and ignores a record we already hold, which is what makes
  *    late, out-of-order and repeated delivery all no-ops;
  *  - the local bookkeeping columns (`text`, `deliveredAt`, `readAt`, `courier`, `verified`,
- *    `origin`) are never transmitted, so the two stores can disagree about them freely.
+ *    `origin`, `deletedAt`) are never transmitted, so the two stores can disagree about them freely.
  *
  * No default arguments anywhere: Room does not allow them on a DAO method, so callers pass the
  * limits explicitly and the desktop implementation matches.
  */
 interface RecordStore {
 
+    // ---- remembering what we are finished with ----
+
+    /** Remember this id until the given time. [exists] and [heldIds] both count it. */
+    suspend fun putStub(id: String, until: Long)
+
+    /** Stub the mail and notices [pruneExpired] is about to remove. */
+    suspend fun stubExpired(now: Long, until: Long)
+
+    /** Stub every announcement replaced by a newer, verified one; then [deleteSuperseded]. */
+    suspend fun stubSuperseded(until: Long)
+    suspend fun deleteSuperseded(): Int
+
+    suspend fun pruneStubs(now: Long): Int
+
     /** Append-only: a record we already hold is never rewritten, so re-delivery is a no-op. */
     suspend fun insertIfNew(record: MeshRecord): Long
 
+    /** Held, or held once and stubbed. */
     suspend fun exists(id: String): Boolean
 
+    /** Ids not to be sent: live records newest first, then stubs. */
     suspend fun heldIds(now: Long, limit: Int): List<String>
 
     // ---- what to hand a peer ----
 
-    /** Mail addressed to this peer, plus anything everyone should have. */
-    suspend fun forPeer(peer: String, now: Long, limit: Int): List<MeshRecord>
+    // Ids only, and no limit: what the peer already holds has to be taken out before any limit is
+    // applied, or the same first few hide everything behind them for ever.
 
-    /** Hubs take everything: they are the mailboxes of record. */
-    suspend fun everything(now: Long, limit: Int): List<MeshRecord>
+    /** Mail addressed to this peer, then anything everyone should have. */
+    suspend fun idsForPeer(peer: String, now: Long): List<String>
 
-    /** Undelivered mail a passing phone could carry onward. */
-    suspend fun courierLoadFor(peer: String, now: Long, limit: Int): List<MeshRecord>
+    /** Hubs take everything undelivered: they are the mailboxes of record. Not [me]'s own inbox. */
+    suspend fun idsForHub(me: String, now: Long): List<String>
+
+    /** Every live receipt: of use to anyone holding the record it is about. */
+    suspend fun receiptRefs(now: Long): List<ReceiptRef>
+
+    /** Undelivered records a passing phone could carry onward, counting copies since [since]. */
+    suspend fun candidates(peer: String, me: String, now: Long, since: Long): List<Candidate>
+
+    // ---- routing ----
+
+    suspend fun routed(now: Long): List<Routed>
+
+    suspend fun setVia(id: String, via: String)
+
+    /** Keep the nearest band known, unless what we knew is older than [staleBefore]. */
+    suspend fun noteReached(id: String, band: Int, at: Long, staleBefore: Long)
+
+    suspend fun markHanded(recordId: String, peer: String, at: Long)
+
+    suspend fun pruneHanded(): Int
+
+    /** [given] of our copies of this have gone to someone else. The one held here always stays. */
+    suspend fun spendShares(id: String, given: Int)
+
+    // ---- receipts and late keys ----
+
+    suspend fun receiptsFor(ref: String): List<MeshRecord>
+
+    suspend fun unverifiedFrom(from: String): List<MeshRecord>
+
+    suspend fun markVerified(id: String)
+
+    /** Mail between two other people that this device is holding. */
+    suspend fun carriedBetween(from: String, to: String): List<String>
+
+    /** What this device itself wrote, of one kind, newest first. */
+    suspend fun ownOfKind(me: String, kind: String, now: Long): List<MeshRecord>
 
     // ---- reading ----
 
     fun inbox(me: String): Flow<List<MeshRecord>>
     fun outbox(me: String): Flow<List<MeshRecord>>
-    fun notices(now: Long): Flow<List<MeshRecord>>
-    suspend fun noticesNow(now: Long): List<MeshRecord>
+    fun notices(now: Long, limit: Int): Flow<List<MeshRecord>>
+    suspend fun noticesNow(now: Long, limit: Int): List<MeshRecord>
     suspend fun waitingFor(mailbox: String, now: Long): Int
     fun heldCount(now: Long): Flow<Int>
     suspend fun byId(id: String): MeshRecord?
@@ -51,8 +103,22 @@ interface RecordStore {
 
     suspend fun markDelivered(id: String, at: Long)
     suspend fun markRead(id: String, at: Long)
+
+    /** At most a few hundred ids at a time: SQLite limits how many one statement can name. */
+    suspend fun markAllRead(ids: List<String>, at: Long)
     suspend fun setText(id: String, text: String)
     suspend fun deleteById(id: String)
+
+    /**
+     * Take mail to or from [me], or a notice, off this device's screens for good.
+     *
+     * The row stays as a tombstone, since without its id the next peer would send it again. Mail
+     * to [me] has reached its owner, so its body becomes a single byte and it is never offered to
+     * anyone again. Mail from [me] loses only the readable text: the sealed body still travels,
+     * because deleting our copy must not stop the message arriving. A notice keeps travelling too,
+     * because tidying one board must not remove it from others.
+     */
+    suspend fun deleteForOwner(id: String, me: String, at: Long)
 
     /** A receipt lets every courier drop its copy of the original. */
     suspend fun dropCourierCopy(refId: String)
@@ -70,4 +136,20 @@ interface ContactStore {
     suspend fun allNow(): List<Contact>
     suspend fun byId(mailboxId: String): Contact?
     suspend fun delete(mailboxId: String)
+
+    // ---- the block list ----
+
+    suspend fun block(blocked: Blocked)
+    suspend fun unblock(mailboxId: String)
+    suspend fun isBlocked(mailboxId: String): Boolean
+    fun blocked(): Flow<List<Blocked>>
+    suspend fun blockedNow(): List<Blocked>
+
+    // ---- on a hub: what others have asked it to drop ----
+
+    suspend fun putRefused(row: Refused)
+    suspend fun clearRefused(owner: String)
+    suspend fun refusedAt(owner: String): Long
+    suspend fun isRefused(owner: String, sender: String): Boolean
+    suspend fun forgetRefused(before: Long)
 }

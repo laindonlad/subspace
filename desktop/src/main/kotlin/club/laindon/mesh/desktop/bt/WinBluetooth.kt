@@ -13,7 +13,7 @@ import java.util.UUID
  * library that implemented it has been unmaintained since 2008 — so this calls Windows itself
  * through JNA. Two system libraries do everything we need:
  *
- *  - **bthprops.cpl** lists the devices this PC is paired with, so a hub discovers the club's
+ *  - **BluetoothApis.dll** lists the devices this PC is paired with, so a hub discovers the club's
  *    phones from the Windows pairing list rather than running a Bluetooth inquiry. No scanning,
  *    no channel saturation, and the pairing is a deliberate act by a human at the club.
  *  - **ws2_32.dll** opens the actual link. Windows exposes RFCOMM as a Winsock address family
@@ -45,12 +45,15 @@ object WinBluetooth {
     private const val SO_SNDTIMEO = 0x1005
     private const val SD_BOTH = 2
 
-    /** sizeof(SOCKADDR_BTH) on x64: 2 + 6 pad + 8 + 16 + 4 + 4 pad. */
-    private const val SOCKADDR_BTH_SIZE = 40
+    /**
+     * sizeof(SOCKADDR_BTH): 2 + 8 + 16 + 4, with **no padding**. ws2bth.h wraps the struct in
+     * pshpack1.h, so the usual x64 alignment does not apply to it.
+     */
+    private const val SOCKADDR_BTH_SIZE = 30
     private const val OFF_FAMILY = 0
-    private const val OFF_BTADDR = 8
-    private const val OFF_SERVICE_GUID = 16
-    private const val OFF_PORT = 32
+    private const val OFF_BTADDR = 2
+    private const val OFF_SERVICE_GUID = 10
+    private const val OFF_PORT = 26
 
     private interface Ws2 : Library {
         fun WSAStartup(versionRequested: Short, data: Pointer): Int
@@ -126,9 +129,11 @@ object WinBluetooth {
 
     private val bluetooth: BluetoothApis? by lazy {
         try {
-            Native.load("bthprops.cpl", BluetoothApis::class.java)
+            // Not bthprops.cpl, where the documentation puts these: JNA appends ".dll" to a name
+            // that does not end in it, and then looks for bthprops.cpl.dll.
+            Native.load("BluetoothApis", BluetoothApis::class.java)
         } catch (e: Throwable) {
-            startupFailure = "could not load bthprops.cpl: " + e.message
+            startupFailure = "could not load BluetoothApis: " + e.message
             null
         }
     }

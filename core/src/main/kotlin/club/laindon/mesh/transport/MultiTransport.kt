@@ -34,6 +34,8 @@ class MultiTransport(private val children: List<Transport>) : Transport {
         route(peerId) { child, inner -> child.disconnect(inner) }
     }
 
+    override fun wake() = children.forEach { child -> runCatching { child.wake() } }
+
     private fun route(peerId: String, action: (Transport, String) -> Unit) {
         val split = peerId.indexOf(SEPARATOR)
         if (split <= 0) return

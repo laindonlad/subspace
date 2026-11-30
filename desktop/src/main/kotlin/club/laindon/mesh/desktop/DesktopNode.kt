@@ -2,6 +2,7 @@ package club.laindon.mesh.desktop
 
 import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.crypto.Identity
+import club.laindon.mesh.desktop.bt.WindowsBleTransport
 import club.laindon.mesh.desktop.bt.WindowsBluetoothTransport
 import club.laindon.mesh.desktop.store.FileSecretStore
 import club.laindon.mesh.desktop.store.FileSettings
@@ -15,6 +16,7 @@ import club.laindon.mesh.transport.Transport
 import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -65,20 +67,36 @@ class DesktopNode(dataDirectory: File) {
     private var transport: Transport? = null
     private var engine: SyncEngine? = null
     private var web: HubWebServer? = null
+    private var sweeper: Job? = null
 
     /** Kept so the UI can show the pairing list and ask for an immediate dial. */
     var bluetooth: WindowsBluetoothTransport? = null
         private set
 
+    /** The same, for the phones it finds by itself. */
+    var ble: WindowsBleTransport? = null
+        private set
+
+    /** Call everyone in range now, whatever their cooldowns say. */
+    fun callNow() {
+        transport?.wake()
+    }
+
     val displayName: String get() = settings.displayName.ifBlank { mailbox.me.shortCode }
 
     // ---- running --------------------------------------------------------
 
+    @Synchronized
     fun start() {
         if (transport != null) return
 
         val hub = settings.isHub
         val radios = buildList<Transport> {
+            if (settings.ble) {
+                val le = WindowsBleTransport(files.directory)
+                ble = le
+                add(le)
+            }
             if (settings.bluetooth) {
                 val bt = WindowsBluetoothTransport(phonesOnly = settings.bluetoothPhonesOnly)
                 bluetooth = bt
@@ -92,19 +110,21 @@ class DesktopNode(dataDirectory: File) {
         }
 
         if (radios.isEmpty()) {
-            state.event("No transports enabled — set bluetooth=true or tcp.port in settings")
+            state.event("No transports enabled — set bluetooth.le=true or tcp.port in settings")
             return
         }
 
         val combined = if (radios.size == 1) radios.first() else MultiTransport(radios)
         val syncEngine = SyncEngine(mailbox, combined, scope) { message ->
             state.event(message)
+            MeshLog.d(TAG, message) // subspace.log is all that is left once the window closes
             state.setPeers(engine?.connectedPeers ?: 0)
         }
         syncEngine.iAmHub = hub
 
         transport = combined
         engine = syncEngine
+        mailbox.onQueued = { combined.wake() }
         combined.start(
             Transport.advertiseName(hub, mailbox.me.shortCode, displayName),
             syncEngine,
@@ -114,8 +134,8 @@ class DesktopNode(dataDirectory: File) {
         state.event((if (hub) "Hub mode" else "Personal mode") + " running on " + combined.name)
 
         scope.launch {
-            // Make sure our own key announcement exists, so anyone who meets us can write back.
-            runCatching { mailbox.publishKeyReg() }
+            // Make sure our own announcements exist, so anyone who meets us can write back.
+            runCatching { mailbox.announce() }
                 .onFailure { MeshLog.w(TAG, "keyreg failed", it) }
         }
 
@@ -128,7 +148,7 @@ class DesktopNode(dataDirectory: File) {
             }
         }
 
-        scope.launch {
+        sweeper = scope.launch {
             while (isActive) {
                 delay(SWEEP_INTERVAL_MS)
                 runCatching { mailbox.sweep() }.onFailure { MeshLog.w(TAG, "sweep failed", it) }
@@ -137,11 +157,16 @@ class DesktopNode(dataDirectory: File) {
         }
     }
 
+    @Synchronized
     fun stop() {
+        sweeper?.cancel()
+        sweeper = null
+        mailbox.onQueued = {}
         transport?.stop()
         transport = null
         engine = null
         bluetooth = null
+        ble = null
         web?.stop()
         web = null
         state.setRunning(false)

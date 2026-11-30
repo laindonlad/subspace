@@ -18,10 +18,30 @@ hand to residents — see [What is not done yet](#what-is-not-done-yet).
 - **Store-carry-forward.** Phones carry other people's sealed mail as couriers. Hubs hold
   everything in their area. Receipts travel back the same way, and every copy of an acknowledged
   message is dropped.
+- **Home hubs, if you want one.** Choose the hub you collect from and your mail heads for it. Hubs
+  say where they stand; phones do not. Mail is passed only to phones nearer its hub than the
+  nearest copy known, and a note of how far it has got stops those further back passing it on.
 - **Encrypted end to end.** Ed25519 signatures, and a sealed box only the recipient can open.
   A hub cannot read the post it is holding, and nor can a courier.
 - **Noticeboard.** Public signed notices for needs, supplies and roll call — the records that
   will later feed the club's emergency hub system.
+- **Rooms.** The board is split into rooms, starting with General. Choose one to read, search and
+  post in it, or add your own. A notice carries its room's name as the first line of its text
+  (`Room: First aid`), so a room needs no setting up anywhere else: others see it when the first
+  notice in it arrives. Rooms only sort the board; every room is public.
+- **Replies.** **Reply** on a message writes back to whoever sent it, starting with a line of what they
+  said. **Reply** on a notice starts a thread under it, in public, up to four levels deep.
+- **The picture at the top is live.** The ringed dot is this device, amber for a hub, and one link lights
+  for each device linked now, up to five. It goes grey when the mesh is stopped. A tick on somebody's
+  disc means you, or the club, have confirmed them; the colour and letters are only decoration.
+- **Unread counts.** The Inbox and Board icons show how many items are new. A message is read when you
+  tap it; a notice when you open its room.
+- **Buzz and pip.** The phone vibrates and pips once for a new notice and twice for mail to you. What
+  arrives together makes one alert, and the phone's silent and Do Not Disturb settings apply.
+- **Block list.** Anyone can write to you unless you block them: **Block** is next to **Delete** on their
+  messages and notices, and **Me tab → Blocked** undoes it. Their mail is thrown
+  away and never answered, and they are not told. Hubs you have confirmed are, so they can drop it
+  before it travels any further.
 - **A web page in hub mode.** The hub serves a plain HTML noticeboard over its own Wi-Fi, for
   iPhones and for anyone without the app. It also answers "is there post waiting for LDN-XXXX?",
   which is all it honestly can answer, since it cannot decrypt anything.
@@ -66,9 +86,15 @@ needs no Android SDK — only a JDK 17 or 21 — so it builds on its own:
 ./gradlew :desktop:run
 ```
 
+The window is a client as well as a hub: the phone's Inbox, Write, Board and Me screens, plus a
+**Node** screen with the phones in range, the activity log and the console's commands.
+
 It opens a window if there is a display and drops to a console REPL if there is not; `--console`
 and `--window` force either. `--paired` lists the Bluetooth devices Windows is paired with and
-exits, which is the first thing to run when a phone is not being called.
+exits; pairing is optional, so this only matters for the fallback link.
+
+Bluetooth LE needs Windows 10 version 2004 or newer. Windows 11's Smart App Control may refuse the
+unsigned helper program the node unpacks; the Node screen says so, and paired phones still work.
 
 Settings, keys and records live in `%LOCALAPPDATA%\Subspace` (`--data <dir>` to move them).
 `settings.properties` is plain text — edit it with the node stopped. The log is `subspace.log`
@@ -77,24 +103,31 @@ in the same folder, which is the desktop equivalent of the `adb logcat` line abo
 ## First run on a test phone
 
 1. **Accept the permissions prompt.** Bluetooth scan/advertise/connect on Android 12+, nearby
-   Wi-Fi devices and notifications on 13+, and location on older versions because BLE scanning
-   used to imply it. Nearby Connections will not work with any of these missing.
-2. **Turn Bluetooth, Wi-Fi and location on.** Nearby needs all three available even though
-   nothing touches the internet.
+   Wi-Fi devices and notifications on 13+, and location on Android 12 and older because scanning
+   used to imply it. The app never asks where the phone is. Nearby Connections will not work with any of these missing.
+2. **Turn Bluetooth and Wi-Fi on**, and location too on Android 12 and older. Nothing touches the
+   internet.
 3. **Me tab → Battery settings → unrestricted.** On Samsung and Xiaomi also do it in their own
    battery screens; see dontkillmyapp.com. Without this the service dies overnight, which is
    itself one of the things the test plan measures.
-4. **Me tab → Start mesh.** The status line should say it is advertising and listening.
-5. **Pair up.** You do not have to do anything: two running phones that meet exchange verified
-   key announcements and appear in each other's contacts. To add someone deliberately, read the
-   `subspace:1:...` line under their QR code on the **Me** tab into the box on the **Write** tab.
+4. **The mesh starts by itself** once the permissions prompt is answered, and again whenever the
+   app is opened or the phone restarts. The status line should say it is advertising and listening.
+   **Me tab → Stop mesh** turns it off, and it then stays off until **Start mesh** is pressed.
+5. **Nothing to pair.** Two running phones that meet exchange verified key announcements and
+   appear in each other's contacts as "met nearby, not confirmed", because the keys are proven but
+   the name is only what that phone calls itself. Tap the contact on **Write** to check their full
+   address with them in person and confirm it. To add someone deliberately, press
+   **Scan their code** on the **Write** tab and point the camera at the QR code on their **Me** tab
+   (or on a PC node's screen). That confirms them too. The camera permission is asked for the first
+   time you scan and used for nothing else. Without a camera, type the `subspace:1:...` line under
+   their QR code into the box.
 
 Google Play services is required (it is what provides Nearby). Huawei phones without it, and
 de-Googled ROMs, will not work until there is a raw BLE transport.
 
 ## Setting up a hub phone
 
-1. **Me tab → Hub mode on**, then start the mesh. The hub announces itself as `H|...`, so other
+1. **Me tab → Hub mode on**, then **Stop mesh** and **Start mesh**. The hub announces itself as `H|...`, so other
    phones prefer it, and it accepts every record rather than only its own post.
 2. Leave it on a charger with the screen off. **Cap charging at 80%** (Pixel and Samsung both
    have the setting) or use a timer plug: a phone held at 100% for weeks can swell.
@@ -106,21 +139,37 @@ The hotspot only exists while the service holds the reservation; if the service 
 network drops. A normal tethering hotspot with a fixed name has to be configured by hand on the
 phone and is the better choice for a hub that will sit in one place for weeks.
 
+## Home hubs and routing
+
+Routing goes by the hubs a phone has visited lately. Nothing measures or sends anyone's position.
+
+1. Hub operators confirm each other on the **Write** screen. Hubs pass home-hub choices only to
+   hubs they have confirmed.
+2. Each person who wants one meets their hub, confirms it on **Write**, then picks it on
+   **Me tab → Home hub**. Everyone they have confirmed is told, so
+   friends' phones can route to them. Phones carrying their mail can see which hub it is going to.
+
+Without any of this, messages still travel. Each has 16 copies, or 24 or 32 if its writer chooses on
+the **Me** tab (`copies` on the PC; not shown in hub mode): a phone gives half of those it has
+left to whoever it meets, and they do the same, until each phone has one. Hubs load 8 passing phones
+a day with each message.
+
 ## Setting up the PC hub
 
-1. **Pair each phone with the PC**, once, in Windows Settings → Bluetooth & devices → Add device.
-   Do it at the club at the same time as registering keys in person; it is the only manual step
-   and it does not need repeating.
-2. On each phone: **Me tab → Answer a PC hub → on**, then restart the mesh. Without this the
-   phone is not listening and the PC has nothing to call.
-3. On the PC, run the node. `hub = true` is the default, so it takes everything from every peer
+1. **Nothing to pair.** Open the app once on each phone. **Me tab → Answer a PC hub** is on unless
+   someone has switched it off; without it the phone does not broadcast and the PC cannot find it.
+2. On the PC, run the node. `hub = true` is the default, so it takes everything from every peer
    and serves the noticeboard on <http://localhost:8080>.
-4. Check the **Bluetooth** tab (or type `bluetooth`). Every paired device is listed with what
-   happened when it was last called. `linked` or `finished` is right; `service not found (10108)`
-   means that phone is paired but is not listening, which is step 2.
+3. Check the **Node** screen (or type `bluetooth`). Every phone heard nearby is listed with its
+   signal and what happened when it was last called. `linked`, `finished` or `the phone hung up`
+   are all right.
 
-If a phone never appears in that list at all, run `subspace --paired`. If it is missing there,
-Windows does not think it is paired. If it is listed as `[not a phone or computer]`, set
+A phone's Bluetooth address is random and changes every quarter of an hour or so, so one phone can
+be listed twice for a few minutes. If a phone never appears, its activity log should say
+"Broadcasting to PC hubs". A phone that says it cannot broadcast has to be paired instead, in
+Windows Settings → Bluetooth & devices: the PC also calls every paired phone. For those,
+`service not found (10108)` means paired but not running the app, and if `subspace --paired` lists
+one as `[not a phone or computer]`, set
 `bluetooth.phones.only = false` in `settings.properties` and restart.
 
 Antenna placement matters more than anything else here. A USB class-1 adapter on a short
@@ -139,13 +188,27 @@ record count and timeout lands there with a timestamp. Against the test table in
 | Battery, personal mode | Android's own battery screen, over 4 hours with the service running |
 | Hub endurance | Whether the service is still running after 72 hours, and the record count |
 | Courier delivery | Write A→C with no direct link; watch B pick it up and the receipt come back |
+| Home hub routing | Two hubs, C's home hub confirmed and chosen; only a phone that visits C's hub should pick it up |
 | Service survival | Leave idle overnight; the log is empty and the status says stopped if it was killed |
 
 Deliberate limits in this build, worth knowing before you read the numbers: a message body is
 capped at **16 KB** (no photos), one record per Nearby frame, a hub hands a passing phone at most
-**50** courier messages per meeting, at most **400** records are accepted from one peer per
-meeting, a link is abandoned after **90 seconds**, and the same peer is not retried for **60
+**255** courier messages per meeting, at most **400** records are accepted from one peer per
+meeting, a message has **16** copies (**24** or **32** if chosen) and a hub gives it to **8** phones a day, a link is abandoned after **90 seconds**, and the same peer is not retried for **60
 seconds** after a sync so the radio goes quiet.
+
+## Watching it on a PC
+
+`./gradlew :sim:run` opens a simulator: an office block, seven buildings, or a small town. People walk
+about with a mixture of phones, and six ways of passing messages on run over the same meetings.
+
+- Drag to turn, right-drag to slide, wheel to zoom. Click a person, then **Send a message**.
+- Click a scheme on the right to see it on the map.
+- `--args="batch 2 4"` prints tables instead (days, then runs). `--args="range"` prints reach by height.
+
+The radio figures are assumptions (`Devices.kt`, `Radio.kt`). Put the field-test ranges and times in
+there before believing any absolute number. Comparisons between schemes are safer than the numbers.
+It leaves out blocking, expiry, the storage cap, the spread of keys, flat batteries and interference.
 
 ## How it is put together
 
@@ -166,14 +229,15 @@ than two implementations that have to be kept in agreement.
   hub/         The noticeboard web page. Both platforms serve the same one.
 
 :app       Android
-  transport/   Nearby Connections (P2P_CLUSTER), and Bluetooth RFCOMM so a PC can reach us.
+  transport/   Nearby Connections (P2P_CLUSTER), and BLE and RFCOMM so a PC can reach us.
   data/        Room: the append-only records table and known contacts.
   service/     Foreground service, boot restart, and the state the UI watches.
   hub/         The local-only Wi-Fi hotspot.
   ui/          Compose screens: inbox, write, board, me.
 
 :desktop   Windows
-  bt/          Windows Bluetooth over JNA: the paired-device list and RFCOMM sockets.
+  bt/          Windows Bluetooth: BLE through a small C# helper (src/main/csharp), and RFCOMM
+               to paired phones over JNA.
   store/       SQLite over JDBC, and settings and keys in properties files.
   (top level)  NodeWindow and Console — a Swing window, or a REPL on a headless box, both
                driving the same Commands.
@@ -182,19 +246,23 @@ than two implementations that have to be kept in agreement.
 ### Why a PC can join at all
 
 Nearby Connections is Google Play services and has no PC implementation, so a PC is simply
-invisible through it. The two platforms therefore share a second transport, **Bluetooth Classic
-RFCOMM**, and the roles are asymmetric on purpose:
+invisible through it. The two platforms therefore share **Bluetooth LE**, with **Bluetooth Classic
+RFCOMM** as a fallback for paired phones, and the roles are asymmetric on purpose:
 
-- the **phone listens** on a server socket with an SDP service record, and never scans or dials.
-  Listening needs only `BLUETOOTH_CONNECT` — no `BLUETOOTH_SCAN`, no location — and an idle
-  server socket costs almost nothing.
-- the **PC dials** each paired device in turn. Windows resolves the service UUID to an RFCOMM
+- the **phone answers**. It broadcasts the Subspace service over BLE about once a second, and
+  listens on an RFCOMM server socket. It never scans or dials for a PC.
+- the **PC listens for broadcasts and dials** each phone it hears, with no pairing. Over RFCOMM it
+  dials each paired device in turn. Windows resolves the service UUID to an RFCOMM
   channel over SDP by itself, which is why the Android side can use the stable public
   `listenUsingInsecureRfcommWithServiceRecord` API.
 
 So the end that does the work is the end on mains power, and there is no tiebreak needed for who
-calls whom. Each phone must be paired to the hub PC once in Windows Bluetooth settings — a
-one-off at the club, on the same visit as registering the key in person.
+calls whom. BLE bytes are one stream per direction with the same framing as RFCOMM and TCP on top,
+so the mesh cannot tell the three apart.
+
+Windows BLE is WinRT, which the JVM cannot reach, so Gradle builds `SubspaceBle.cs` with the C#
+compiler that comes with Windows and the jar carries the result. A build made on another system
+has no BLE helper and says so.
 
 There is also a **TCP transport** in `:core`, off by default. It is not for the internet; it is
 there so a phone and the PC can sync over a hotspot in seconds on hardware that cannot lie about
@@ -236,20 +304,19 @@ lets two phones that have never met exchange mail at all.
   ones. The abuse controls in the doc depend on this.
 - **Secret keys are in app-private storage**, not the Android Keystore. Fine for a field test,
   not for real messages. Marked `TODO` in `crypto/Identity.kt`.
-- **No QR scanning**, only QR display plus pasting a contact code. Adding the camera is small;
-  in practice the automatic exchange on meeting covers most of it.
+- **No QR scanning on the PC**, which takes a pasted contact code. Phones can scan.
 - **Unverified senders are stored, not refused.** A courier has to carry mail from strangers, so
   a record whose sender is unknown is kept and shown as "sender not verified" instead of dropped.
   Once a key arrives the signature is checkable, but the stored record is not re-verified.
 - **No assisted mailboxes.** The web page can show that post is waiting, but staff cannot read or
   print it for someone without a smartphone.
-- **No home hub.** Mail goes to whoever will take it; nothing yet routes towards a particular hub.
-- **No tests.** The crypto, the `ingest` decision table and the stream framing are the obvious
-  first candidates — and the framing especially, now that two separately written implementations
-  have to agree on it.
+- **Anyone can call their phone a hub**, which is why home hubs have to be confirmed by hand.
+- **Blocking is by address.** Someone who reinstalls the app has a new one.
+- **Tests stop short of the radios.** `./gradlew :desktop:test` covers the mailbox, exchange and
+  routing, not the crypto, the stream framing or the Android database upgrades.
 - **Not field-tested.** All three modules compile and lint passes, but no message has yet been
   carried between real devices.
-- **The PC node is Windows only.** `WinBluetooth.kt` calls Winsock and `bthprops.cpl` directly,
+- **The PC node is Windows only.** `WinBluetooth.kt` calls Winsock and `BluetoothApis.dll` directly,
   and it is the single file that would need replacing to run the node on Linux — BlueZ over
   D-Bus, which is a pleasanter API than this one. Everything else in `:desktop` is portable, so
   moving the node onto a Linux N100 is one file, not a rewrite.

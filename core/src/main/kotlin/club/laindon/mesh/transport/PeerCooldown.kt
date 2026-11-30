@@ -18,6 +18,12 @@ class PeerCooldown(private val millis: Long = DEFAULT_MS) {
     fun ready(peerId: String): Boolean = (until[peerId] ?: 0L) <= System.currentTimeMillis()
 
     fun note(peerId: String) {
+        // BLE addresses change every quarter of an hour, so on a hub left running this would
+        // otherwise gain an entry per phone per address for ever.
+        if (until.size > PRUNE_ABOVE) {
+            val now = System.currentTimeMillis()
+            until.forEach { (peer, at) -> if (at <= now) until.remove(peer, at) }
+        }
         until[peerId] = System.currentTimeMillis() + millis
     }
 
@@ -25,5 +31,6 @@ class PeerCooldown(private val millis: Long = DEFAULT_MS) {
 
     companion object {
         const val DEFAULT_MS = 60_000L
+        private const val PRUNE_ABOVE = 256
     }
 }

@@ -2,6 +2,8 @@ package club.laindon.mesh.desktop
 
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
+import club.laindon.mesh.core.Mailbox
+import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.data.MeshRecord
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -30,16 +32,25 @@ class Commands(private val node: DesktopNode) {
         me                      this mailbox's contact code, as text and as a QR block
         name <text>             set the name peers see
         hub on | off            hub mode: take everything, serve the noticeboard
+        home <n>|none           the hub you collect from (number from contacts)
+        copies 16|24|32         copies each message you write starts with
         contacts                everyone we can write to
         add <contact code>      add a contact from a pasted subspace:1:... code
+        confirm <n> [yes]       check a contact met nearby really is who they say
+        block <n> [yes]         stop hearing from a contact (number from contacts)
+        unblock <n>             number from blocked
+        blocked                 everyone you have blocked
         send <n|LDN-XXXX> <msg> seal a message to a contact and put it in the outbox
         inbox                   mail addressed to this node
         read <n>                show one message in full and mark it read
+        reply <n> <msg>         answer it (number from inbox)
         outbox                  mail we have sent, and whether it has been acknowledged
-        notices                 the noticeboard
-        post <text>             put something on the noticeboard
-        bluetooth               paired devices and what happened when we last called them
-        call                    call every paired phone now, ignoring the cooldown
+        rooms                   the noticeboard's rooms
+        notices [room]          the noticeboard, or one room of it
+        post <text>             put something in the General room
+        post-to <room> | <text> put something in another room, new or not
+        bluetooth               phones heard nearby, and what happened when we last called them
+        call                    call every phone in range now, ignoring the cooldown
         sweep                   expire old records and shed courier mail over the cap
         start | stop            the radios
         log [n]                 the last n events (default 20)
@@ -60,14 +71,23 @@ class Commands(private val node: DesktopNode) {
                 "me" -> me()
                 "name" -> setName(rest)
                 "hub" -> setHub(rest)
+                "home" -> home(rest)
+                "copies" -> copies(rest)
                 "contacts" -> contacts()
                 "add" -> addContact(rest)
+                "confirm" -> confirm(rest)
+                "block" -> block(rest)
+                "unblock" -> unblock(rest)
+                "blocked" -> blocked()
                 "send" -> send(rest)
                 "inbox" -> inbox()
                 "read" -> read(rest)
+                "reply" -> reply(rest)
                 "outbox" -> outbox()
-                "notices" -> notices()
-                "post" -> post(rest)
+                "rooms" -> rooms()
+                "notices" -> notices(rest)
+                "post" -> post(Rooms.GENERAL, rest)
+                "post-to" -> postTo(rest)
                 "bluetooth", "bt" -> bluetooth()
                 "call" -> call()
                 "sweep" -> sweep()
@@ -108,6 +128,7 @@ class Commands(private val node: DesktopNode) {
         val code = mailbox.me.contactString(node.displayName)
         return buildString {
             appendLine("Mailbox " + mailbox.me.shortCode)
+            appendLine("Address " + Identity.groupedAddress(mailbox.mailboxId))
             appendLine()
             appendLine(code)
             appendLine()
@@ -136,9 +157,65 @@ class Commands(private val node: DesktopNode) {
         else -> "Hub mode is " + (if (node.settings.isHub) "on" else "off") + ". Say: hub on | hub off"
     }
 
+    private fun copies(rest: String): String {
+        if (rest.isNotBlank()) {
+            val n = rest.trim().toIntOrNull()?.takeIf { it in Mailbox.COPY_CHOICES }
+                ?: return "copies " + Mailbox.COPY_CHOICES.joinToString("|")
+            mailbox.copies = n
+        }
+        return "New messages start with " + mailbox.copies + " copies."
+    }
+
+    private fun home(rest: String): String {
+        if (rest.isBlank()) {
+            return "Home hub: " + (if (mailbox.homeHub.isBlank()) "none" else nameOf(mailbox.homeHub))
+        }
+        if (rest.lowercase() == "none") {
+            runBlocking { mailbox.setHomeHub("") }
+            return "No home hub."
+        }
+        val contact = resolve(rest) ?: return "home <number from contacts, or none>"
+        if (!contact.isHub) return contact.name + " is not a hub."
+        if (!contact.trusted) return "Confirm " + contact.name + " first: confirm " + rest
+        runBlocking { mailbox.setHomeHub(contact.mailboxId) }
+        return "Home hub: " + contact.name + ". Everyone you have confirmed is told, and phones carrying\n" +
+            "your mail can see which hub it is going to."
+    }
+
     // ---- contacts -------------------------------------------------------
 
-    fun contactList(): List<Contact> = runBlocking { mailbox.contactList().first() }
+    fun contactList(): List<Contact> = runBlocking {
+        val hidden = mailbox.blockedNow().map { it.mailboxId }.toSet()
+        mailbox.contactList().first().filter { it.mailboxId !in hidden }
+    }
+
+    private fun block(rest: String): String {
+        val which = rest.substringBefore(' ')
+        val contact = resolve(which) ?: return "block <number from contacts, or LDN-XXXX>"
+        if (rest.substringAfter(' ', "").trim().lowercase() != "yes") {
+            return "You will not see messages or notices from " + contact.name + ". Anything they send you\n" +
+                "while blocked is thrown away and never answered. They are not told. Hubs you have\n" +
+                "confirmed are, so that they can drop it sooner.\n\n" +
+                "To go ahead: block " + which + " yes"
+        }
+        runBlocking { mailbox.block(contact.mailboxId) }
+        return "Blocked " + contact.name + "."
+    }
+
+    private fun unblock(rest: String): String {
+        val person = rest.toIntOrNull()?.let { n -> runBlocking { mailbox.blockedNow() }.getOrNull(n - 1) }
+            ?: return "unblock <number from blocked>"
+        runBlocking { mailbox.unblock(person.mailboxId) }
+        return "Unblocked " + person.name + "."
+    }
+
+    private fun blocked(): String {
+        val all = runBlocking { mailbox.blockedNow() }
+        if (all.isEmpty()) return "Nobody is blocked."
+        return all.mapIndexed { i, b ->
+            pad((i + 1).toString() + ".", 4) + pad(Identity.shortCodeFor(b.mailboxId), 10) + b.name
+        }.joinToString("\n")
+    }
 
     private fun contacts(): String {
         val all = contactList()
@@ -147,17 +224,36 @@ class Commands(private val node: DesktopNode) {
         }
         return all.mapIndexed { i, c ->
             pad((i + 1).toString() + ".", 4) + pad(Identity.shortCodeFor(c.mailboxId), 10) +
-                pad(c.name, 24) + (if (c.clubSigned) "club-signed" else "")
+                pad(c.name, 24) + (if (c.isHub) "hub  " else "") + when {
+                    c.clubSigned -> "club-signed"
+                    c.confirmed -> ""
+                    else -> "met nearby, not confirmed"
+                }
         }.joinToString("\n")
     }
 
     private fun addContact(code: String): String {
         if (code.isBlank()) return "Paste the whole code: add subspace:1:..."
-        val result = runBlocking { mailbox.addContactFromString(code) }
+        val result = runBlocking { mailbox.addContactFromString(code, confirmed = true) }
         return result.fold(
             onSuccess = { "Added " + it.name + " (" + Identity.shortCodeFor(it.mailboxId) + ")" },
             onFailure = { "Not added: " + it.message },
         )
+    }
+
+    private fun confirm(rest: String): String {
+        val contact = resolve(rest.substringBefore(' '))
+            ?: return "confirm <number from contacts, or LDN-XXXX>"
+        if (rest.substringAfter(' ', "").trim().lowercase() != "yes") {
+            return "Anyone nearby can use any name. Ask " + contact.name + " to read out the full\n" +
+                "address on their Me screen, and check it against this one:\n\n  " +
+                Identity.groupedAddress(contact.mailboxId) + "\n\n" +
+                "Confirming also tells them your home hub, if you have chosen one. A hub is also told\n" +
+                "who you have blocked, so that it can drop their messages to you.\n" +
+                "If it matches: confirm " + rest.substringBefore(' ') + " yes"
+        }
+        runBlocking { mailbox.confirmContact(contact.mailboxId) }
+        return "Confirmed " + contact.name + "."
     }
 
     // ---- mail -----------------------------------------------------------
@@ -205,6 +301,17 @@ class Commands(private val node: DesktopNode) {
         }
     }
 
+    private fun reply(rest: String): String {
+        val text = rest.substringAfter(' ', "").trim()
+        val index = rest.substringBefore(' ').toIntOrNull()
+        if (index == null || text.isEmpty()) return "reply <number from inbox> <message>"
+        val record = inboxList().getOrNull(index - 1) ?: return "No message " + index
+        return runBlocking { mailbox.reply(record, text) }.fold(
+            onSuccess = { "Sealed to " + nameOf(record.from) + ". It leaves when a peer turns up." },
+            onFailure = { "Not sent: " + it.message },
+        )
+    }
+
     private fun outbox(): String {
         val mail = runBlocking { mailbox.outbox().first() }
         if (mail.isEmpty()) return "Nothing sent yet."
@@ -216,45 +323,75 @@ class Commands(private val node: DesktopNode) {
         }.joinToString("\n")
     }
 
-    fun noticeList(): List<MeshRecord> = runBlocking { mailbox.noticesNow() }
+    fun noticeList(): List<MeshRecord> = runBlocking { mailbox.notices().first() }
 
-    private fun notices(): String {
-        val board = noticeList()
-        if (board.isEmpty()) return "Nothing on the noticeboard."
+    private fun rooms(): String = Rooms.list(noticeList(), mailbox.addedRooms).joinToString("\n") { room ->
+        pad(room.name, Rooms.MAX_NAME + 2) + pad(room.count.toString(), 6) +
+            (room.latest?.let { "latest " + stamp.format(Date(it)) } ?: "")
+    }
+
+    private fun notices(room: String): String {
+        val all = noticeList()
+        val board = if (room.isBlank()) all else Rooms.contents(all, room)
+        if (board.isEmpty()) return if (room.isBlank()) "Nothing on the noticeboard." else "Nothing in that room."
         return board.joinToString("\n") { r ->
-            pad(stamp.format(Date(r.created)), 14) + (r.text ?: String(r.body, Charsets.UTF_8))
+            val post = Rooms.read(r)
+            pad(stamp.format(Date(r.created)), 14) +
+                (if (room.isBlank()) "[" + post.room + "] " else "") + post.text
         }
     }
 
-    private fun post(text: String): String {
+    private fun postTo(rest: String): String {
+        val room = Rooms.clean(rest.substringBefore('|'))
+        val text = rest.substringAfter('|', "").trim()
+        if (room.isEmpty() || text.isEmpty()) return "post-to <room> | <what to put in it>"
+        val known = Rooms.list(noticeList(), mailbox.addedRooms).firstOrNull { Rooms.same(it.name, room) }
+        return post(known?.name ?: room, text)
+    }
+
+    private fun post(room: String, text: String): String {
         if (text.isBlank()) return "post <what to put on the board>"
-        runBlocking { mailbox.postNotice(text, 7) }
-        return "Posted. It is public, signed by this node, and spreads to every peer we meet."
+        runBlocking { mailbox.postNotice(text, room) }
+        return "Posted in " + room + ". It is public, signed by this node, and spreads to every peer we meet."
     }
 
     // ---- radios ---------------------------------------------------------
 
     fun bluetooth(): String {
+        val ble = node.ble
         val bt = node.bluetooth
-            ?: return "Bluetooth is not running. Set bluetooth=true in settings and restart."
-        val devices = bt.lastSeen
-        if (devices.isEmpty()) {
-            return "Nothing paired yet.\n\n" +
-                "Pair each phone once in Windows Settings > Bluetooth & devices. The phone needs\n" +
-                "the app's Bluetooth link switch on; this node does the calling."
+        if (ble == null && bt == null) {
+            return "Bluetooth is not running. Set bluetooth.le=true in settings and restart."
         }
-        val outcomes = bt.lastOutcomes
-        return devices.joinToString("\n") { d ->
-            pad(d.mac, 20) + pad(d.name.ifBlank { "(unnamed)" }, 26) +
-                pad(if (d.isPhoneOrComputer) "phone/pc" else "other", 10) +
-                (outcomes[d.mac] ?: "not called yet")
+        return buildString {
+            if (ble != null) {
+                appendLine("Phones nearby: " + ble.state)
+                val nearby = ble.nearby
+                if (nearby.isEmpty()) {
+                    appendLine("  None heard yet. No pairing is needed; the phone needs its mesh started")
+                    appendLine("  with \"Answer a PC hub\" on.")
+                }
+                nearby.forEach { appendLine("  " + pad(it.title, 28) + pad(it.signal, 10) + it.outcome) }
+            }
+            val devices = bt?.lastSeen.orEmpty()
+            if (devices.isNotEmpty()) {
+                val outcomes = bt?.lastOutcomes.orEmpty()
+                appendLine("Paired in Windows:")
+                devices.forEach { d ->
+                    appendLine(
+                        "  " + pad(d.mac, 20) + pad(d.name.ifBlank { "(unnamed)" }, 26) +
+                            pad(if (d.isPhoneOrComputer) "phone/pc" else "other", 10) +
+                            (outcomes[d.mac] ?: "not called yet")
+                    )
+                }
+            }
         }
     }
 
     private fun call(): String {
-        val bt = node.bluetooth ?: return "Bluetooth is not running."
-        bt.dialNow()
-        return "Cooldowns cleared — every paired device will be called on the next pass."
+        if (node.bluetooth == null && node.ble == null) return "Bluetooth is not running."
+        node.callNow()
+        return "Cooldowns cleared — every phone in range will be called."
     }
 
     private fun sweep(): String {

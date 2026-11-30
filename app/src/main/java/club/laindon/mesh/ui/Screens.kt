@@ -1,22 +1,34 @@
 package club.laindon.mesh.ui
 
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -24,7 +36,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,12 +46,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import club.laindon.mesh.art.Art
+import club.laindon.mesh.core.Mailbox
+import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.MeshRecord
@@ -59,22 +79,23 @@ fun InboxScreen(vm: MeshViewModel, modifier: Modifier = Modifier) {
     val contacts by vm.contacts.collectAsStateWithLifecycle()
     var showSent by remember { mutableStateOf(false) }
 
+    val known = contacts.associateBy { it.mailboxId }
     val names = contacts.associate { it.mailboxId to it.name }
+    val unconfirmed = contacts.filter { !it.trusted }.map { it.mailboxId }.toSet()
     val shown = if (showSent) outbox else inbox
 
     Column(modifier.padding(horizontal = 16.dp)) {
         StatusStrip(vm)
 
         Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Toggle("Received (" + inbox.size + ")", !showSent) { showSent = false }
-            Toggle("Sent (" + outbox.size + ")", showSent) { showSent = true }
+            Toggle(Art.MAIL, "Received (" + inbox.size + ")", !showSent) { showSent = false }
+            Toggle(Art.SEND, "Sent (" + outbox.size + ")", showSent) { showSent = true }
         }
 
         if (shown.isEmpty()) {
-            Text(
+            EmptyState(
+                if (showSent) Art.SEND else Art.MAIL,
                 if (showSent) "Nothing sent yet." else "No post yet. Mail arrives when this phone meets a hub or another phone.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             return@Column
         }
@@ -83,42 +104,67 @@ fun InboxScreen(vm: MeshViewModel, modifier: Modifier = Modifier) {
             items(shown, key = { it.id }) { record ->
                 MessageCard(
                     record = record,
+                    contact = known[if (showSent) record.to else record.from],
                     who = names[if (showSent) record.to else record.from]
                         ?: shortOf(if (showSent) record.to else record.from),
                     outgoing = showSent,
+                    unconfirmed = !showSent && record.from in unconfirmed,
                     onOpen = { vm.markRead(record.id) },
+                    onDelete = { vm.delete(record.id) },
+                    onBlock = { vm.block(record.from) },
+                    // Nothing can be sealed to somebody whose key has not come this way yet.
+                    onReply = if (record.from in names) ({ vm.startAnswer(record) }) else null,
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MessageCard(
     record: MeshRecord,
+    contact: Contact?,
     who: String,
     outgoing: Boolean,
+    unconfirmed: Boolean,
     onOpen: () -> Unit,
+    onDelete: () -> Unit,
+    onBlock: () -> Unit,
+    onReply: (() -> Unit)?,
 ) {
-    Card(
+    val unread = !outgoing && record.readAt == null
+    val scheme = MaterialTheme.colorScheme
+    Panel(
         Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .clickable(onClick = onOpen),
+        accent = if (unread) scheme.primary else null,
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    (if (outgoing) "To " else "From ") + who,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
+                Avatar(
+                    mailboxId = if (outgoing) record.to else record.from,
+                    name = who,
+                    // No tick on mail whose signature has not been checked: that sender is only claimed.
+                    trusted = contact?.trusted == true && (outgoing || record.verified),
+                    hub = contact?.isHub == true,
                 )
-                Text(
-                    when_(record.created),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        (if (outgoing) "To " else "From ") + who,
+                        color = if (unread) scheme.primary else Color.Unspecified,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        when_(record.created) + (if (unread) "  -  new" else ""),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -126,20 +172,24 @@ private fun MessageCard(
                 style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(6.dp))
-            val state = buildList {
-                if (outgoing) {
-                    add(if (record.deliveredAt != null) "delivered" else "in transit")
-                } else if (!record.verified) {
-                    add("sender not verified")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                when {
+                    outgoing && record.deliveredAt != null -> Chip(Art.TICK, "delivered", scheme.primary)
+                    outgoing -> Chip(Art.HOPS, "in transit", scheme.onSurfaceVariant)
+                    !record.verified -> Chip(Art.WARNING, "sender not verified", scheme.tertiary)
+                    unconfirmed -> Chip(Art.WARNING, "sender met nearby, not confirmed", scheme.tertiary)
                 }
-                if (record.courier) add("carried for someone else")
+                if (record.courier) Chip(Art.HOPS, "carried for someone else", scheme.onSurfaceVariant)
             }
-            if (state.isNotEmpty()) {
-                Text(
-                    state.joinToString(" / "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (!outgoing) {
+                    TextButton(onClick = { onReply?.invoke() }, enabled = onReply != null) { Labelled(Art.REPLY, "Reply") }
+                    BlockButton(record.verified, onBlock)
+                }
+                AskButton("Delete", Art.BIN, if (outgoing) DELETE_SENT else DELETE_MAIL, onDelete)
             }
         }
     }
@@ -148,54 +198,87 @@ private fun MessageCard(
 // ---- write --------------------------------------------------------------
 
 @Composable
-fun WriteScreen(vm: MeshViewModel, modifier: Modifier = Modifier) {
-    val contacts by vm.contacts.collectAsStateWithLifecycle()
-    var selected by remember { mutableStateOf<Contact?>(null) }
+fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modifier) {
+    val everyone by vm.contacts.collectAsStateWithLifecycle()
+    val blocked by vm.blocked.collectAsStateWithLifecycle()
+    val contacts = everyone.filter { c -> blocked.none { it.mailboxId == c.mailboxId } }
+    var picked by remember { mutableStateOf<Contact?>(null) }
+    val selected = picked?.takeIf { p -> blocked.none { it.mailboxId == p.mailboxId } }
     var text by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val hasCamera = remember {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    }
 
     LazyColumn(modifier.padding(horizontal = 16.dp)) {
         item { StatusStrip(vm) }
 
         item {
-            Text(
-                "To",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-            )
+            Section(Art.PEN, "To", Modifier.padding(top = 16.dp, bottom = 4.dp))
         }
 
         if (contacts.isEmpty()) {
             item {
-                Text(
+                EmptyState(
+                    Art.PEOPLE,
                     "No contacts yet. Add someone with their code below, or let the mesh find them: " +
                         "every phone you meet announces its key.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
         items(contacts, key = { it.mailboxId }) { contact ->
-            Row(
+            val chosen = selected?.mailboxId == contact.mailboxId
+            val scheme = MaterialTheme.colorScheme
+            Panel(
                 Modifier
                     .fillMaxWidth()
-                    .clickable { selected = contact }
-                    .padding(vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(vertical = 4.dp)
+                    .semantics { this.selected = chosen }
+                    .clickable { picked = contact },
+                outline = if (chosen) scheme.primary else scheme.outlineVariant,
             ) {
-                Text(
-                    if (selected?.mailboxId == contact.mailboxId) "●" else "○",
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.size(12.dp))
-                Column {
-                    Text(contact.name, style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        shortOf(contact.mailboxId) + (if (contact.clubSigned) " - registered at the club" else ""),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(Modifier.padding(12.dp)) {
+                    Avatar(contact.mailboxId, contact.name, contact.trusted, contact.isHub)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            contact.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (chosen) scheme.primary else Color.Unspecified,
+                        )
+                        Text(
+                            shortOf(contact.mailboxId) + (if (contact.isHub) " - hub" else "") + when {
+                                contact.clubSigned -> " - registered at the club"
+                                contact.confirmed -> ""
+                                else -> " - met nearby, not confirmed"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (chosen && !contact.trusted) {
+                    Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                        Text(
+                            "Anyone nearby can use any name. To confirm this is really them, ask " +
+                                "them to read out the address on their Me screen and check it " +
+                                "against this one:",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                        Text(
+                            Identity.groupedAddress(contact.mailboxId),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                        Text(CONFIRM_TELLS, style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = { vm.confirmContact(contact) }) {
+                            Labelled(Art.TICK, "It matches")
+                        }
+                    }
                 }
             }
         }
@@ -220,12 +303,23 @@ fun WriteScreen(vm: MeshViewModel, modifier: Modifier = Modifier) {
                 },
                 enabled = selected != null && text.isNotBlank(),
                 modifier = Modifier.padding(top = 8.dp),
-            ) { Text("Queue message") }
+            ) { Labelled(Art.SEND, "Queue message") }
         }
 
         item {
             HorizontalDivider(Modifier.padding(vertical = 20.dp))
-            Text("Add a contact by code", style = MaterialTheme.typography.titleSmall)
+            Section(Art.PLUS, "Add a contact by code")
+            if (hasCamera) {
+                Text(
+                    "Ask them to open their Me screen and hold it up. Or type the line under their code.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                Button(onClick = onScan, modifier = Modifier.padding(top = 8.dp)) {
+                    Labelled(Art.SCAN, "Scan their code")
+                }
+            }
             OutlinedTextField(
                 value = code,
                 onValueChange = { code = it },
@@ -238,71 +332,241 @@ fun WriteScreen(vm: MeshViewModel, modifier: Modifier = Modifier) {
                 onClick = { vm.addContact(code); code = "" },
                 enabled = code.isNotBlank(),
                 modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
-            ) { Text("Add") }
+            ) { Labelled(Art.PLUS, "Add") }
         }
     }
 }
 
 // ---- noticeboard --------------------------------------------------------
 
+private const val BOARD_NOTE =
+    "Public and signed, readable by everyone on the mesh. This is where needs, supplies and " +
+        "roll-call notices go. Choose a room."
+private const val ROOM_NOTE =
+    "Your room is kept here. Other people see it once something is posted in it, and for as long as " +
+        "anything in it lasts."
+
 @Composable
 fun BoardScreen(vm: MeshViewModel, modifier: Modifier = Modifier) {
     val notices by vm.notices.collectAsStateWithLifecycle()
-    var text by remember { mutableStateOf("") }
+    val added = vm.addedRooms
+    val rooms = remember(notices, added) { Rooms.list(notices, added) }
+    val open = vm.room
+    if (open == null) {
+        RoomList(vm, rooms, modifier)
+    } else {
+        // Spelt as the list spells it, which can differ from what was typed to add it.
+        val room = rooms.firstOrNull { Rooms.same(it.name, open) } ?: Rooms.Room(open, 0, null)
+        RoomScreen(vm, room, notices, modifier)
+    }
+}
+
+@Composable
+private fun RoomList(vm: MeshViewModel, rooms: List<Rooms.Room>, modifier: Modifier) {
+    var name by remember { mutableStateOf("") }
 
     LazyColumn(modifier.padding(horizontal = 16.dp)) {
         item { StatusStrip(vm) }
         item {
+            Section(Art.BOARD, "Noticeboard", Modifier.padding(top = 16.dp, bottom = 4.dp))
             Text(
-                "Noticeboard",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 12.dp),
+                BOARD_NOTE,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp),
             )
+        }
+
+        items(rooms, key = { "room " + Rooms.key(it.name) }) { room ->
+            val scheme = MaterialTheme.colorScheme
+            Panel(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .clickable { vm.room = room.name },
+                accent = if (room.unread > 0) scheme.primary else null,
+            ) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconDisc(Art.roomIcon(room.name), if (room.unread > 0) scheme.primary else scheme.onSurfaceVariant)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            room.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (room.unread > 0) scheme.primary else Color.Unspecified,
+                        )
+                        Text(
+                            (if (room.count == 1) "1 notice" else room.count.toString() + " notices") +
+                                (room.latest?.let { ", latest " + when_(it) } ?: "") +
+                                (if (room.unread > 0) "  -  " + room.unread + " unread" else ""),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            Section(Art.PLUS, "Add a room")
             Text(
-                "Public and signed, readable by everyone on the mesh. This is where needs, supplies and roll-call notices go.",
+                ROOM_NOTE,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(
+                value = name,
+                onValueChange = { if (it.length <= Rooms.MAX_NAME) name = it },
+                label = { Text("Room name") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+            )
+            OutlinedButton(
+                onClick = { if (vm.addRoom(name)) name = "" },
+                enabled = name.isNotBlank(),
+                modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
+            ) { Labelled(Art.PLUS, "Add room") }
+        }
+    }
+}
+
+@Composable
+private fun RoomScreen(vm: MeshViewModel, room: Rooms.Room, notices: List<MeshRecord>, modifier: Modifier) {
+    val key = Rooms.key(room.name)
+    var search by remember(key) { mutableStateOf("") }
+    val shown = remember(notices, key, search) { Rooms.threads(notices, key, search) }
+    val text = vm.drafts[key].orEmpty()
+
+    BackHandler { vm.room = null }
+
+    // Nothing new is collected while the app is in the background, so this only marks what is on show.
+    LaunchedEffect(shown) {
+        val seen = shown.map { it.record }.filter { it.readAt == null }.map { it.id }
+        if (seen.isNotEmpty()) vm.markAllRead(seen)
+    }
+
+    LazyColumn(modifier.padding(horizontal = 16.dp)) {
+        item { StatusStrip(vm) }
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Section(Art.roomIcon(room.name), room.name, Modifier.weight(1f))
+                if (room.count == 0 && vm.addedRooms.any { Rooms.same(it, room.name) }) {
+                    TextButton(onClick = { vm.removeRoom(room.name) }) { Text("Remove room") }
+                }
+                TextButton(onClick = { vm.room = null }) { Labelled(Art.BACK, "All rooms") }
+            }
+            OutlinedTextField(
                 value = text,
-                onValueChange = { if (it.length <= 280) text = it },
-                label = { Text("Post a notice") },
+                onValueChange = { if (it.length <= 280) vm.drafts[key] = it },
+                label = { Text("Post in " + room.name) },
                 minLines = 2,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp),
             )
             Button(
-                onClick = { vm.postNotice(text.trim()); text = "" },
+                onClick = { vm.postNotice(text.trim(), room.name); vm.drafts.remove(key) },
                 enabled = text.isNotBlank(),
                 modifier = Modifier.padding(vertical = 8.dp),
-            ) { Text("Post") }
-            HorizontalDivider(Modifier.padding(bottom = 8.dp))
+            ) { Labelled(Art.SEND, "Post") }
+            HorizontalDivider()
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                label = { Text("Search this room") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+            )
         }
 
-        if (notices.isEmpty()) {
+        if (shown.isEmpty()) {
             item {
-                Text(
-                    "The board is empty.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                EmptyState(
+                    if (search.isBlank()) Art.BOARD else Art.SEARCH,
+                    if (search.isBlank()) "Nothing in this room yet." else "Nothing found.",
                 )
             }
         }
 
-        items(notices, key = { it.id }) { notice ->
-            Column(Modifier.padding(vertical = 8.dp)) {
-                Text(
-                    when_(notice.created) + "  -  " + shortOf(notice.from),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    notice.text ?: String(notice.body, Charsets.UTF_8),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+        items(shown, key = { it.record.id }) { item ->
+            val notice = item.record
+            val level = if (search.isBlank()) item.level else 0
+            val about = item.answers(search.isNotBlank())?.let { "  -  $it" } ?: ""
+            Panel(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = (level * 16).dp, top = 8.dp),
+                accent = if (level > 0) MaterialTheme.colorScheme.outline else null,
+            ) {
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp)) {
+                    Text(
+                        (if (level > 0) "↳ " else "") + when_(notice.created) + "  -  " + shortOf(notice.from) + about,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(item.post.text, style = MaterialTheme.typography.bodyMedium)
+                    Row {
+                        if (item.canReply) TextButton(onClick = { vm.startAnswer(notice) }) { Labelled(Art.REPLY, "Reply") }
+                        if (notice.from != vm.myMailboxId) {
+                            BlockButton(notice.verified) { vm.block(notice.from) }
+                        }
+                        AskButton("Delete", Art.BIN, DELETE_NOTICE) { vm.delete(notice.id) }
+                    }
+                }
             }
         }
     }
+}
+
+/** For a message or a notice. Only its buttons close it, so a stray tap cannot lose what was typed. */
+@Composable
+fun ReplyDialog(vm: MeshViewModel) {
+    val to = vm.answering ?: return
+    val contacts by vm.contacts.collectAsStateWithLifecycle()
+    val notice = to.kind == MeshRecord.KIND_NOTICE
+    val limit = if (notice) 280 else 1_000
+    val said = if (notice) Rooms.read(to).text else to.text.orEmpty()
+    val who = contacts.firstOrNull { it.mailboxId == to.from }?.name?.takeIf { !notice } ?: shortOf(to.from)
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Reply to $who", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column {
+                Text(
+                    Rooms.snippet(said),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = vm.answer,
+                    onValueChange = { if (it.length <= limit) vm.answer = it },
+                    label = { Text(if (notice) "Public reply" else "Private reply") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { vm.sendAnswer() }, enabled = vm.answer.isNotBlank() && !vm.answerSending) {
+                Text(if (notice) "Post" else "Send")
+            }
+        },
+        dismissButton = { TextButton(onClick = { vm.startAnswer(null) }) { Text("Cancel") } },
+    )
 }
 
 // ---- me and the device ---------------------------------------------------
@@ -322,6 +586,8 @@ fun MeScreen(
     val log by MeshState.log.collectAsStateWithLifecycle()
     val hotspot by MeshState.hotspot.collectAsStateWithLifecycle()
     val held by vm.held.collectAsStateWithLifecycle()
+    val contacts by vm.contacts.collectAsStateWithLifecycle()
+    val blocked by vm.blocked.collectAsStateWithLifecycle()
 
     var name by remember { mutableStateOf(vm.displayName) }
     var hub by remember { mutableStateOf(vm.isHub) }
@@ -334,34 +600,53 @@ fun MeScreen(
         item { StatusStrip(vm) }
 
         item {
-            Text(
-                vm.myShortCode,
-                style = MaterialTheme.typography.headlineMedium,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-            Text(
-                "Your mailbox code. Read it out, or let someone scan this.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            qr?.let {
-                Image(
-                    bitmap = it.asImageBitmap(),
-                    contentDescription = "Mailbox QR code",
-                    modifier = Modifier
-                        .padding(vertical = 12.dp)
-                        .size(220.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(androidx.compose.ui.graphics.Color.White),
-                )
+            Panel(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
+                        Logo(40.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            vm.myShortCode,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        "Your mailbox code. Read it out, or let someone scan this.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Full address, for someone confirming you:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    Text(
+                        Identity.groupedAddress(vm.myMailboxId),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    qr?.let {
+                        Image(
+                            bitmap = it.asImageBitmap(),
+                            contentDescription = "Mailbox QR code",
+                            modifier = Modifier
+                                .padding(vertical = 12.dp)
+                                .size(220.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(androidx.compose.ui.graphics.Color.White),
+                        )
+                    }
+                    Text(
+                        code,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-            Text(
-                code,
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
 
         item {
@@ -390,9 +675,10 @@ fun MeScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Hub mode", style = MaterialTheme.typography.titleSmall)
+                    Section(Art.HUB, "Hub mode")
                     Text(
-                        "For a phone left on a charger: keeps every mailbox in range and serves the Wi-Fi noticeboard.",
+                        "For a phone left on a charger: keeps every mailbox in range and serves the Wi-Fi noticeboard. " +
+                            "Restart the mesh below after changing this.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -413,6 +699,9 @@ fun MeScreen(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 8.dp),
                 )
+            } else {
+                HomeHub(vm, contacts.filter { c -> c.isHub && blocked.none { it.mailboxId == c.mailboxId } })
+                Copies(vm)
             }
         }
 
@@ -424,10 +713,10 @@ fun MeScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Answer a PC hub", style = MaterialTheme.typography.titleSmall)
+                    Section(Art.BLUETOOTH, "Answer a PC hub")
                     Text(
-                        "Lets a PC or mini-PC hub reach this phone over Bluetooth. Phone-to-phone " +
-                            "does not need it — a PC cannot be seen any other way.",
+                        "Lets a PC or mini-PC hub find this phone over Bluetooth, with no pairing. " +
+                            "Phone-to-phone does not need it — a PC cannot be seen any other way.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -440,16 +729,13 @@ fun MeScreen(
                     },
                 )
             }
-            if (btLink) {
-                Text(
-                    "Pair this phone with the hub PC once, in Bluetooth settings. The PC does the " +
-                        "calling; this phone only waits, so it costs very little battery. " +
-                        "Restart the mesh below for the change to take effect.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-            }
+            Text(
+                "The PC does the calling; this phone only waits, so it costs very little battery. " +
+                    "Restart the mesh below after changing this.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 8.dp),
+            )
         }
 
         item {
@@ -458,9 +744,9 @@ fun MeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (running) {
-                    Button(onClick = { onStop(context) }) { Text("Stop mesh") }
+                    Button(onClick = { onStop(context) }) { Labelled(Art.STOP, "Stop mesh") }
                 } else {
-                    Button(onClick = { onStart(context) }) { Text("Start mesh") }
+                    Button(onClick = { onStart(context) }) { Labelled(Art.PLAY, "Start mesh") }
                 }
                 OutlinedButton(onClick = onRequestPermissions) { Text("Permissions") }
             }
@@ -479,7 +765,7 @@ fun MeScreen(
             OutlinedButton(
                 onClick = onBatterySettings,
                 modifier = Modifier.padding(top = 8.dp),
-            ) { Text("Battery settings") }
+            ) { Labelled(Art.BATTERY, "Battery settings") }
             Text(
                 "Set battery use to unrestricted, or Android will eventually stop the service. " +
                     "Samsung and Xiaomi need this doing in their own battery screens too.",
@@ -491,7 +777,7 @@ fun MeScreen(
         if (hub) {
             item {
                 HorizontalDivider(Modifier.padding(vertical = 16.dp))
-                Text("Wi-Fi page for people without the app", style = MaterialTheme.typography.titleSmall)
+                Section(Art.WIFI, "Wi-Fi page for people without the app")
                 val info = hotspot
                 if (info == null) {
                     Text(
@@ -502,7 +788,7 @@ fun MeScreen(
                     FilledTonalButton(
                         onClick = { onHotspot(context, true) },
                         modifier = Modifier.padding(top = 8.dp),
-                    ) { Text("Start hotspot") }
+                    ) { Labelled(Art.WIFI, "Start hotspot") }
                 } else {
                     val wifiQr = remember(info) { Qr.bitmap(Qr.wifiPayload(info.ssid, info.password), 560) }
                     wifiQr?.let {
@@ -529,7 +815,36 @@ fun MeScreen(
 
         item {
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
-            Text("Activity log", style = MaterialTheme.typography.titleSmall)
+            Section(Art.BLOCK, "Blocked")
+            Text(
+                if (blocked.isEmpty()) "Nobody is blocked." else BLOCKED_NOTE,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        items(blocked, key = { it.mailboxId }) { person ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(person.name, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        shortOf(person.mailboxId) + " - blocked " + when_(person.at),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedButton(onClick = { vm.unblock(person) }) { Text("Unblock") }
+            }
+        }
+
+        item {
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+            Section(Art.LOG, "Activity log")
             Text(
                 "What the radio has been doing. This is the thing to read during a field test.",
                 style = MaterialTheme.typography.labelSmall,
@@ -550,6 +865,56 @@ fun MeScreen(
     }
 }
 
+@Composable
+private fun HomeHub(vm: MeshViewModel, hubs: List<Contact>) {
+    Section(Art.HOME, "Home hub", Modifier.padding(top = 16.dp))
+    Text(
+        HOME_HUB_NOTE,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    // A hub chosen earlier is always listed, so that it can be seen and unchosen.
+    val choices = hubs.filter { it.trusted || it.mailboxId == vm.homeHub }
+    (listOf(null) + choices).forEach { hub ->
+        val id = hub?.mailboxId.orEmpty()
+        Text(
+            (if (vm.homeHub == id) "●  " else "○  ") + (hub?.name ?: "None"),
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { vm.chooseHomeHub(id) }
+                .padding(vertical = 8.dp),
+        )
+    }
+    if (hubs.any { !it.trusted }) {
+        Text(
+            HOME_HUB_CONFIRM,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+@Composable
+private fun Copies(vm: MeshViewModel) {
+    Section(Art.COPY, "Copies of each message", Modifier.padding(top = 16.dp))
+    Text(
+        COPIES_NOTE,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Mailbox.COPY_CHOICES.forEach { n ->
+        Text(
+            (if (vm.copies == n) "●  " else "○  ") + n + (if (n == Mailbox.SHARES) " (normal)" else ""),
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { vm.chooseCopies(n) }
+                .padding(vertical = 8.dp),
+        )
+    }
+}
+
 // ---- shared bits --------------------------------------------------------
 
 @Composable
@@ -558,43 +923,143 @@ private fun StatusStrip(vm: MeshViewModel) {
     val status by MeshState.status.collectAsStateWithLifecycle()
     val peers by MeshState.peers.collectAsStateWithLifecycle()
 
-    Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-        Column(Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (running) "●" else "○",
-                    color = if (running) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    (if (vm.isHub) "Hub " else "Personal ") + vm.myShortCode,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                )
-                if (peers > 0) {
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .clip(MaterialTheme.shapes.large),
+        ) {
+            Scene(running, vm.isHub, peers, Modifier.matchParentSize())
+            // Over the picture, which is dark whatever the theme, so these colours do not follow it.
+            Row(
+                Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 36.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Logo(40.dp)
+                Spacer(Modifier.width(10.dp))
+                Column {
                     Text(
-                        peers.toString() + " linked",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        "Subspace",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFF2FFF8),
+                    )
+                    Text(
+                        (if (running) "●  " else "○  ") + (if (vm.isHub) "Hub " else "Personal ") + vm.myShortCode,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (running) Color(0xFF7FE0B0) else Color(0xFF9FB3AA),
+                    )
+                    // Always a line, so that the picture does not change height as phones come and go.
+                    Text(
+                        if (peers > 0) peers.toString() + " linked" else " ",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFF2FFF8),
                     )
                 }
             }
-            Text(
-                status,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
+        Text(
+            status,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+        )
+    }
+}
+
+private const val COPIES_NOTE =
+    "How many copies of each message you write can be handed from phone to phone. More can arrive " +
+        "sooner, and costs other phones more battery and space. It applies to new messages. Hubs " +
+        "and the person it is for are not counted."
+private const val HOME_HUB_NOTE =
+    "Where you collect your mail. Optional. Mail for you then heads for that hub instead of going " +
+        "anywhere. Everyone you have confirmed is told, hubs and people, and hubs pass it to hubs " +
+        "they trust. Phones carrying your mail can see which hub it is going to, so it hints at " +
+        "where you live."
+private const val HOME_HUB_CONFIRM =
+    "A hub you have met is not listed until you confirm it: choose it on the Write screen and check its address."
+
+private const val BLOCK_QUESTION =
+    "Block this person? You will not see their messages or notices. Anything they send you while " +
+        "blocked is thrown away and never answered. They are not told. Hubs you have confirmed are, " +
+        "so that they can drop it sooner. Blocking a hub also hides notices posted on its web page. " +
+        "You can undo this on the Me screen."
+private const val BLOCK_UNPROVEN =
+    "\n\nThis sender is not verified, so it may really be somebody else using their address."
+private const val BLOCKED_NOTE =
+    "People you do not hear from. Unblocking brings back what was here before, but not what they " +
+        "sent while blocked."
+private const val CONFIRM_TELLS =
+    "Confirming also tells them your home hub, if you have chosen one. A hub is also told who you " +
+        "have blocked, so that it can drop their messages to you."
+
+private const val DELETE_MAIL = "Delete this message? It cannot be got back."
+private const val DELETE_SENT =
+    "Delete your copy of this message? If it is still in transit, it carries on to its owner."
+private const val DELETE_NOTICE =
+    "Delete this notice from your board? It stays on everyone else's until it expires."
+
+@Composable
+private fun BlockButton(verified: Boolean, onBlock: () -> Unit) =
+    AskButton("Block", Art.BLOCK, if (verified) BLOCK_QUESTION else BLOCK_QUESTION + BLOCK_UNPROVEN, onBlock)
+
+/** Asks first: a slip of the thumb must not lose a message that exists nowhere else. */
+@Composable
+private fun AskButton(label: String, icon: Art.Icon, question: String, onYes: () -> Unit) {
+    var asking by remember { mutableStateOf(false) }
+    TextButton(onClick = { asking = true }) { Labelled(icon, label) }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            icon = { Glyph(icon, size = 28.dp) },
+            text = { Text(question) },
+            confirmButton = {
+                TextButton(onClick = { asking = false; onYes() }) { Text(label) }
+            },
+            dismissButton = {
+                TextButton(onClick = { asking = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 
 @Composable
-private fun Toggle(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun Toggle(icon: Art.Icon, label: String, selected: Boolean, onClick: () -> Unit) {
     if (selected) {
-        Button(onClick = onClick) { Text(label) }
+        Button(onClick = onClick) { Labelled(icon, label) }
     } else {
-        OutlinedButton(onClick = onClick) { Text(label) }
+        OutlinedButton(onClick = onClick) { Labelled(icon, label) }
+    }
+}
+
+/** A card with an edge, and a stripe down it for what is new. */
+@Composable
+private fun Panel(
+    modifier: Modifier = Modifier,
+    accent: Color? = null,
+    outline: Color = MaterialTheme.colorScheme.outlineVariant,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(
+        modifier,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, outline),
+    ) {
+        if (accent == null) {
+            content()
+        } else {
+            Row(Modifier.height(IntrinsicSize.Min)) {
+                Box(
+                    Modifier
+                        .padding(vertical = 14.dp)
+                        .fillMaxHeight()
+                        .width(4.dp)
+                        .background(accent, RoundedCornerShape(2.dp)),
+                )
+                Column(Modifier.weight(1f), content = content)
+            }
+        }
     }
 }
 

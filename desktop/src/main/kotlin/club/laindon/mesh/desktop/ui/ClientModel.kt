@@ -1,0 +1,190 @@
+package club.laindon.mesh.desktop.ui
+
+import club.laindon.mesh.data.Blocked
+import club.laindon.mesh.data.Contact
+import club.laindon.mesh.data.MeshRecord
+import club.laindon.mesh.desktop.DesktopNode
+import club.laindon.mesh.util.MeshLog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
+import javax.swing.SwingUtilities
+
+/**
+ * The phone's `MeshViewModel`, for the PC window: the same lists, the same actions and the same
+ * words when they succeed or fail.
+ *
+ * Everything that touches SQLite or a radio runs on [scope]; everything that touches a widget
+ * arrives through [watch], [onToast] or a `done` callback, always on the Swing thread.
+ */
+internal class ClientModel(private val node: DesktopNode) {
+
+    private val mailbox = node.mailbox
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Called on the Swing thread with something to tell the person. */
+    var onToast: (String) -> Unit = {}
+
+    val myShortCode: String = mailbox.me.shortCode
+    val myMailboxId: String = mailbox.mailboxId
+
+    val inbox: Flow<List<MeshRecord>> = mailbox.inbox()
+    val outbox: Flow<List<MeshRecord>> = mailbox.outbox()
+    val notices: Flow<List<MeshRecord>> = mailbox.notices()
+    val contacts: Flow<List<Contact>> = mailbox.contactList()
+    val blocked: Flow<List<Blocked>> = mailbox.blocked()
+    val held: Flow<Int> = mailbox.heldCount()
+
+    val running get() = node.state.running
+    val status get() = node.state.status
+    val log get() = node.state.log
+
+    val connectedPeers: Int get() = node.connectedPeers
+    val isHub: Boolean get() = node.settings.isHub
+    val webPort: Int get() = node.settings.webPort
+    val bluetooth get() = node.bluetooth
+    val ble get() = node.ble
+
+    var displayName: String
+        get() = node.settings.displayName
+        set(value) {
+            node.settings.displayName = value
+        }
+
+    fun contactCode(): String = mailbox.me.contactString(displayName.ifBlank { myShortCode })
+
+    fun <T> watch(flow: Flow<T>, show: (T) -> Unit) {
+        scope.launch {
+            flow.catch { MeshLog.w(TAG, "view stopped updating", it) }
+                .collect { value -> SwingUtilities.invokeLater { show(value) } }
+        }
+    }
+
+    // ---- actions --------------------------------------------------------
+
+    /** [done] is told whether the message really was stored. */
+    fun send(to: Contact, text: String, done: (Boolean) -> Unit) = act(done) {
+        mailbox.compose(to, text).getOrThrow()
+        "Queued for " + to.name + ". It goes at the next meeting."
+    }
+
+    fun reply(to: MeshRecord, text: String, done: (Boolean) -> Unit) = act(done) {
+        mailbox.reply(to, text).getOrThrow()
+        "Reply queued. It goes at the next meeting."
+    }
+
+    /** [re] is the notice this answers, if it answers one. */
+    fun postNotice(text: String, room: String, re: String?, done: (Boolean) -> Unit) = act(done) {
+        mailbox.postNotice(text, room, re = re)
+        "Posted in $room"
+    }
+
+    val addedRooms: List<String> get() = mailbox.addedRooms
+
+    /** The room's name, or null once the person has been told why not. */
+    fun addRoom(name: String): String? =
+        mailbox.addRoom(name).onFailure { onToast(it.message ?: "Could not add that room") }.getOrNull()
+
+    fun removeRoom(name: String) = mailbox.removeRoom(name)
+
+    fun addContact(code: String, done: (Boolean) -> Unit) = act(done) {
+        "Added " + mailbox.addContactFromString(code, confirmed = true).getOrThrow().name
+    }
+
+    fun confirmContact(contact: Contact) = act {
+        mailbox.confirmContact(contact.mailboxId)
+        "Confirmed " + contact.name
+    }
+
+    fun markRead(id: String) = act {
+        mailbox.markRead(id)
+        null
+    }
+
+    fun markAllRead(ids: List<String>) = act {
+        mailbox.markAllRead(ids)
+        null
+    }
+
+    fun delete(id: String) = act {
+        mailbox.delete(id)
+        "Deleted"
+    }
+
+    fun block(mailboxId: String) = act {
+        mailbox.block(mailboxId)
+        "Blocked"
+    }
+
+    fun unblock(person: Blocked) = act {
+        mailbox.unblock(person.mailboxId)
+        "Unblocked " + person.name
+    }
+
+    fun republishKey() = act {
+        mailbox.announce()
+        "Key announcement is up to date"
+    }
+
+    val homeHub: String get() = mailbox.homeHub
+
+    fun chooseHomeHub(hub: String, done: (Boolean) -> Unit) = act(done) {
+        mailbox.setHomeHub(hub)
+        if (hub.isBlank()) "No home hub" else "Home hub set"
+    }
+
+    val copies: Int get() = mailbox.copies
+
+    fun chooseCopies(n: Int, done: (Boolean) -> Unit) = act(done) {
+        mailbox.copies = n
+        "New messages start with " + mailbox.copies + " copies"
+    }
+
+    fun sweep() = act {
+        val n = mailbox.sweep()
+        if (n == 0) "Nothing to clear" else "Cleared $n records"
+    }
+
+    fun start() = act {
+        node.start()
+        null
+    }
+
+    fun stop() = act {
+        node.stop()
+        null
+    }
+
+    /** Takes effect at once: there is no service to restart by hand here as there is on a phone. */
+    fun setHub(on: Boolean) = act {
+        node.settings.isHub = on
+        if (node.state.running.value) {
+            node.stop()
+            node.start()
+        }
+        null
+    }
+
+    /** The button. Writing something does this by itself, through `Mailbox.onQueued`. */
+    fun callNow() = node.callNow()
+
+    /** Run [block] off the Swing thread and show what it returns, if anything. */
+    private fun act(done: (Boolean) -> Unit = {}, block: suspend () -> String?) {
+        scope.launch {
+            val result = runCatching { block() }
+            result.onFailure { MeshLog.w(TAG, "action failed", it) }
+            val message = result.getOrElse { it.message ?: it.toString() }
+            SwingUtilities.invokeLater {
+                done(result.isSuccess)
+                message?.let { onToast(it) }
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "ClientModel"
+    }
+}

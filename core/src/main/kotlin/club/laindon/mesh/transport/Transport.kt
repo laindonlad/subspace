@@ -29,6 +29,12 @@ interface Transport {
     fun disconnect(peerId: String)
 
     /**
+     * Something new is waiting, so call whoever is in range now instead of sitting out a cooldown.
+     * Transports that only answer have nothing to do.
+     */
+    fun wake() {}
+
+    /**
      * A device we are currently connected to. [id] is transport-scoped and short-lived; the
      * mailbox ID it claims in the handshake is the only identity that means anything.
      */

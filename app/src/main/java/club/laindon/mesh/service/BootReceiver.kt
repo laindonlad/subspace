@@ -6,8 +6,8 @@ import android.content.Intent
 import club.laindon.mesh.core.Prefs
 
 /**
- * Brings a hub phone back by itself after a power cut or an app update. Only restarts if the
- * user had the service switched on, so a personal phone that was off stays off.
+ * Brings a hub phone back by itself after a power cut or an app update. The mesh is on
+ * unless the user has pressed Stop, and a phone that was stopped stays stopped.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {

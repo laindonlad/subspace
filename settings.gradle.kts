@@ -22,3 +22,6 @@ include(":app")
 
 // The Windows node: Bluetooth RFCOMM over Winsock, SQLite, a console UI.
 include(":desktop")
+
+// A simulator of the mesh, to watch on a PC. Never shipped.
+include(":sim")

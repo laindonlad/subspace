@@ -18,7 +18,8 @@ Two documents hold the context the code cannot:
   not implemented yet.
 
 Status: a **test build** for a 4–6 phone trial, plus a PC node for the club hub. All
-three modules compile and lint passes, but nothing has been field-tested. There are no tests.
+three modules compile and lint passes, but nothing has been field-tested. The mesh has tests, in
+`desktop/src/test`, because `:desktop` has a real store to run it on.
 
 ## Commands
 
@@ -32,13 +33,17 @@ does not run on Java newer than 22.
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 # the single most useful thing during a field test
-adb logcat -s NearbyTransport:V SyncEngine:V Mailbox:V MeshService:V
+adb logcat -s NearbyTransport:V BleGatt:V SyncEngine:V Mailbox:V MeshService:V
 
 # the PC node. :core and :desktop need only a JDK 17 or 21, no Android SDK, so this is also the
 # fastest way to find out whether a change to the shared mesh compiles at all.
 ./gradlew :desktop:run
 ./gradlew :desktop:installDist   # desktop/build/install/subspace/bin/subspace.bat
 ./gradlew :core:compileKotlin
+./gradlew :desktop:test          # the mailbox and exchange, two or more real nodes, no radio
+./gradlew :sim:run               # watch the mesh: office, buildings, town
+./gradlew :sim:run --args="batch 2 4"   # the same without a window, as tables (about 10 minutes)
+./gradlew :sim:test              # includes the model against real mailboxes, about 2 minutes
 ```
 
 The Gradle wrapper is committed. `local.properties` (the SDK path) is not.
@@ -56,27 +61,32 @@ to be kept in agreement.
 ```
 :core        the mesh. No Android, no platform.
   sync/        SyncEngine: the exchange script, driven off whatever Transport is connected
-  core/        Mailbox (compose, ingest, receipts, expiry, courier cap) + Settings interface
+  core/        Mailbox (compose, ingest, receipts, expiry, courier load) + Routes (which of two
+               devices is nearer a hub) + Rooms (the noticeboard) + Settings interface
   data/        MeshRecord, Contact, and the RecordStore / ContactStore interfaces
   proto/       Wire: canonical signing bytes and the frame encodings
   crypto/      CryptoBox (primitives) + Identity + SecretStore interface
-  transport/   Transport interface; StreamTransport, StreamFraming, TcpTransport,
-               MultiTransport, PeerCooldown
+  transport/   Transport interface; StreamTransport, StreamFraming, QueueInputStream,
+               TcpTransport, MultiTransport, PeerCooldown
   hub/         HubWebServer (noticeboard page) — both platforms serve the same one
   util/        MeshLog (each platform installs a sink)
+  art/         Art: icons, logo, the scene and its colours, as path data. Nothing in it draws
 
 :app         Android
   ui/          Compose screens, watching MeshState and MeshViewModel
-  service/     MeshService (foreground, type connectedDevice) + MeshState
+  service/     MeshService (foreground, type connectedDevice) + MeshState + Alerter (buzz and pip)
   data/        Room: MeshDb and the DAOs implementing the :core store interfaces
-  transport/   NearbyTransport + BluetoothSppTransport
+  transport/   NearbyTransport + BleGattTransport + BluetoothSppTransport
   core/        Prefs (implements Settings)
   hub/         LocalHotspot
   AndroidMesh  the factory that hands :core Room, SharedPreferences and logcat
 
 :desktop     Windows
-  bt/          WinBluetooth (JNA: paired devices + RFCOMM) + WindowsBluetoothTransport
+  bt/          WindowsBleTransport + BleHelper (drives src/main/csharp/SubspaceBle.cs), and
+               WinBluetooth (JNA: paired devices + RFCOMM) + WindowsBluetoothTransport
   store/       SqliteStore, FileSettings, FileSecretStore, NodeFiles
+  ui/          Widgets, ClientModel (the MeshViewModel equivalent) and Screens (the phone's four
+               plus Node). Keep the wording in step with the phone's Screens.kt
   DesktopNode  the MeshService equivalent; Commands, NodeWindow, Console, NodeState
 ```
 
@@ -86,10 +96,23 @@ for iOS and ESP32 nodes), BLE Coded PHY and a LoRa bridge be added as further `T
 implementations without touching the mailbox or the sync logic. Resist any change that reaches
 across it.
 
-### The two transports, and why the roles are asymmetric
+:sim is a fourth module, a simulator that ships with nothing. It runs several forwarding schemes over
+the same people and radio contacts. `Mesh.kt` models `Mailbox.loadFor`, `courierLoad`, `ingest` and
+`confirmSent` (the real ones use the wall clock), and uses the real `Routes` and limits. **Change those
+rules and `ParityTest` fails until the model is changed too.** Radio figures are in `Devices.kt` and
+`Radio.kt`; they are assumptions until the field test.
+
+### The transports, and why the roles are asymmetric
 
 Nearby Connections is Google Play services and has no PC implementation, so a PC is invisible
-through it. Phones and the PC therefore also share **Bluetooth Classic RFCOMM**, where:
+through it. Phones and the PC therefore also share **BLE GATT, which needs no pairing**: the phone
+(`BleGattTransport`) advertises the Subspace service and answers, the PC (`WindowsBleTransport`)
+scans and calls every phone it hears. GATT writes and notifications are ordered and lossless, so
+each direction is treated as a byte stream under `StreamFraming`; there is no chunk protocol.
+Windows BLE is WinRT, so a small C# helper, built by Gradle with the csc.exe that ships with Windows
+(C# 5, no SDK) and carried in the jar, does the radio work over stdin/stdout.
+
+**Bluetooth Classic RFCOMM** stays as the link to phones that happen to be paired, where:
 
 - the **phone only listens** (`BluetoothSppTransport`), on a server socket with an SDP service
   record. It never scans and never dials, which keeps it to `BLUETOOTH_CONNECT` alone — no
@@ -104,7 +127,11 @@ Windows run the SDP query itself. That is what lets the Android side use the sta
 `listenUsingInsecureRfcommWithServiceRecord` API, and it is the reason there is no
 `WSALookupServiceBegin` marshalling in there.
 
-`MultiTransport` runs Nearby and RFCOMM under one `SyncEngine`, prefixing peer ids with the
+Nearby reports an endpoint once, when it comes into range, so `NearbyTransport` schedules its own
+repeat meetings: 60 s, doubling to 5 minutes, reset by `Transport.wake()`. `Mailbox.onQueued` is
+what calls `wake`; it is a bare callback, and the mailbox still knows nothing about radios.
+
+`MultiTransport` runs Nearby, BLE and RFCOMM under one `SyncEngine`, prefixing peer ids with the
 index of the transport they arrived on.
 
 ### How a message travels
@@ -116,10 +143,41 @@ same script on both sides (there is no client and no server in a cluster):
 1. **hello** — mailbox ID, both public keys, a nonce and a signature. The mailbox ID is the hash
    of the two keys, so the address proves its own keys with no directory and no club signature.
    A verified hello is itself a key announcement and becomes a contact.
-2. **have** — the ids we already hold, so nothing is sent twice.
-3. **rec** — one record per frame, chosen by `Mailbox.recordsFor()`: a hub takes everything, a
-   personal phone gets its own mail plus the public kinds, plus a courier load if we are a hub.
-4. **done** — both sides done means hang up, so the radio is free for the next phone.
+2. **have** — what we already hold, so nothing is sent twice: a `HeldFilter`, 2 bytes an id. A peer
+   below `v` 3 gets ids instead, in pages of 800, all but the last marked `more`.
+3. **prog** — part delivery: how near home a copy of something both hold has got.
+4. **routes** / **carry** — to a phone, the hubs our mail is heading for with our band for each; it
+   answers with the ones it is nearer to. Skipped when there is nothing to ask.
+5. **rec** — one record per frame, chosen by `Mailbox.loadFor()`: a hub takes everything
+   undelivered, a phone gets its own mail, the public kinds, receipts for what it holds, and a
+   limited courier load.
+6. **done**, then **bye** — bye means "your done reached me", so everything before it did. Hang up
+   only after both have said it; hanging up on done cut off whatever Nearby was still sending.
+
+3, 4 and bye need `v` 2 or more in the peer's hello. Frames from one peer are handled by one reader in
+order; a coroutine per frame would let `done` overtake records.
+
+### Who carries what
+
+- **Home hub** (opt-in): a `homehub` record, sealed to each hub and person the owner has *confirmed*.
+  A hub passes it on to hubs its operator has confirmed. A phone takes one only from its owner and
+  passes it to nobody; it is how a friend's phone can route before its message meets a hub.
+- **Destination** (`MeshRecord.via`): a hub writes the recipient's home hub on the record as it
+  hands it out. Unsigned, so it must never decide anything but where a copy goes.
+- **Band** (`Routes`): how near a device is to a hub, from how lately the phone met that hub and
+  nothing else. No position is measured, typed, stored or sent, not even a hub's: the user removed
+  it because people would distrust it. Do not bring it back.
+- **The rule**: mail with a destination goes to a phone in a strictly smaller band than both ours and
+  the nearest copy known (`reached`, believed for 24 hours). So every chain ends. Beyond that a
+  message has 16 copies, or 24 or 32 if its writer chose (`Settings.copies`,
+  `MeshRecord.shares`): a phone gives half of what it has left to whoever
+  passes, and keeps its last for the recipient or a hub. A hub gives 8 a day, or 2 when a destination
+  is known. Mail at its home hub waits there. A nearer phone may take an extra copy at no cost.
+- **`shares` is unsigned and capped on arrival** at half of 32 (the most anyone can
+  choose), and sent only by `Mailbox.fetch`, which
+  replaces our own count. Shares are spent on `confirmSent`, so a dropped link can add a copy or two.
+- **Part delivery is gossip**, so it only stops phone-to-phone relaying. It must never delete a copy
+  or stop one going to a hub or the recipient.
 
 `Mailbox.ingest()` is the only way a record enters the store. It dedupes by `id`, rejects expired
 records, rejects a bad signature when we hold the sender's key, decrypts anything addressed to us,
@@ -132,13 +190,48 @@ outbound record delivered and dropping any courier copy.
   made. Changing it silently invalidates all existing records.
 - **Records are append-only.** `insertIfNew` uses `OnConflictStrategy.IGNORE`, so late,
   out-of-order and repeated delivery are all no-ops. Local bookkeeping columns (`text`,
-  `deliveredAt`, `readAt`, `courier`, `verified`, `origin`) are never transmitted.
+  `deliveredAt`, `readAt`, `courier`, `verified`, `origin`, `deletedAt`) are never
+  transmitted.
+- **Deleting is a tombstone, not a `DELETE`.** Without the id, the next peer hands the record
+  straight back. Deleted mail *to us* has its body cut to one byte and must never be offered to
+  a peer (the signature no longer matches, hence the `LENGTH(body) > 1` checks). Deleted mail *from
+  us* loses only its text and still travels; a deleted notice keeps its body, still travels, and stays on the hub web page.
+- **A finished record leaves a stub** (`stubs` table, 30 days), which `exists` and `heldIds` count:
+  delivered, deleted, expired, or replaced by a newer announcement. Mail shed for space does not,
+  so that a flood cannot make a hub refuse real mail for a month.
+- **A receipt counts only if it is verified and from the record's recipient.** Anything less lets
+  anyone who has seen an id destroy the message. One that arrives before its sender's key is
+  acted on by `Mailbox.recheck` later, which is why `keyreg` still goes to every phone.
+- **Filter before limiting.** Offers are chosen by id, what the peer holds is taken out, and only
+  then is a limit applied. The other way round, the first 50 hid everything behind them for ever.
+- **`HeldFilter` is salted with both hellos' nonces.** Without that, an id could be made up to look
+  like somebody else's message and hide it. It can wrongly say "held" (1 in 1,700, never the reverse),
+  which delays a record to the next meeting. So never delete anything because a filter says a peer has it.
+- **Announcements (`keyreg`, `hub`) are reused**, not made afresh at each start. See `publishOnce`.
+- **`Wire.homeHubBytes()` is frozen** too.
+- **A notice's room is the first line of its signed body** (`Room: First aid`), and a reply's parent
+  the next (`Re: <id>`), read and written only by `Rooms`. `Rooms.threads` trusts neither: a parent can be
+  missing, in another room, or part of a circle, and four levels is enforced only by how it is shown. No heading is General. There is no column, no record kind and no room list on the mesh, so
+  always show `Rooms.read(r).text`, never `r.text`. Rooms are sorted out after the query, hence the high
+  `Mailbox.BOARD_LIMIT`. Rooms someone adds are a local setting; nobody is told until a notice is in one.
+  `readAt` on a notice is local and set when its room is seen; your own start read, web posts do not.
+- **Blocking is about what the owner reads, never what the device carries.** It filters the inbox
+  and own board (not the hub web page), and drops new mail *to us* with a stub and **no receipt**:
+  someone blocked learns nothing. The `blocked` table is by address, since a sender need not be a
+  contact.
+- **The block list leaves the device only inside the sealed `homehub` record to a confirmed hub**, so
+  a carrier cannot tell a block from a home hub. The hub drops that mail (`refused` table) and stubs
+  it, which looks like holding it. It is never passed to another hub, or to a friend.
+- **`Wire.refuseBytes()` is frozen** too.
+- **`lastMet` is kept for hubs only, by phones only**, and forgotten after 30 days. A hub must not
+  log who visits it.
 - **A receipt's `ref` lives inside its signed body**, not in the JSON. The column is derived on
   parse. Sending it separately would let a courier retarget an acknowledgement at other mail.
 - **`to` and `from` are SQL keywords**, so the columns are `to_mb` / `from_mb` while the wire
   format keeps the short names.
-- **`MeshRecord` and `Contact` override `equals`/`hashCode`** on the id, because `ByteArray`
-  fields make the data-class defaults wrong.
+- **`MeshRecord` and `Contact` override `equals`/`hashCode`**, because `ByteArray` fields make the
+  data-class defaults wrong. `equals` is the id plus the local columns that can change: on the id
+  alone, `StateFlow` and Compose drop updates such as "delivered". Add new mutable columns to it.
 - **`:core` must not import `android.*`.** `MeshLog` replaces `android.util.Log`, `CryptoBox`
   uses the JDK's base64 rather than `android.util.Base64` (byte-identical output — and it has to
   be, because `canonicalBytes` base64s the body before signing it), and `Context` is gone in
@@ -153,6 +246,15 @@ outbound record delivered and dropping any courier copy.
 - **`SqliteStore` and `MeshDao` are two hand-kept copies of one schema.** Change a column or a
   query in one and change the other in the same commit. A mismatch cannot break a signature; it
   makes one node hand a peer the wrong records, which is worse to debug.
+- **Meeting someone proves their keys, not their name.** A contact added by a radio has
+  `confirmed = false` and is labelled "met nearby, not confirmed". Only a person entering a code
+  or checking the full address sets it. Never confirm on the short code: 20 bits is forgeable.
+- **Pictures are `Art` path data in `:core`, drawn by a `Graphics.kt` in each app.** No image files, no
+  looping animation (battery). Only absolute M, L, C, Q, Z: the PC's parser knows no others. The launcher
+  icons are hand copies of the logo. An avatar's colour and initials prove nothing; only its tick does,
+  shown for a trusted contact and, on mail received, a verified signature. Lit links are real linked peers.
+- **The three BLE UUIDs appear in two files** — `BleGattTransport.kt` and `SubspaceBle.cs`.
+- **Changing a Room entity needs a migration.** `fallbackToDestructiveMigration` would wipe mail.
 - **The Subspace RFCOMM service UUID appears in two files** — `BluetoothSppTransport` and
   `WindowsBluetoothTransport`. Change one only and the two platforms never see each other.
 - **Unverified senders are stored, not refused.** A courier has to carry mail from strangers, so
@@ -163,8 +265,8 @@ outbound record delivered and dropping any courier copy.
 
 ### Deliberate limits
 
-Body 16 KB (no photos), one record per Nearby frame, 50 courier messages handed to a passing
-phone per meeting, 400 records accepted from one peer per meeting, 90 s session timeout, 60 s
+Body 16 KB (no photos), one record per Nearby frame, 255 courier messages handed to a passing
+phone per meeting, 400 records sent to or accepted from one peer per meeting, 8000 ids listed, 90 s session timeout, 60 s
 per-peer reconnect cooldown, 50 MB courier storage cap, 30-day default expiry. They are named
 constants in `Wire`, `Mailbox`, `SyncEngine`, `NearbyTransport` and `Prefs` — change them there,
 not inline.
@@ -173,12 +275,12 @@ not inline.
 
 - **Nearby needs different permissions on every Android generation**, and silently does nothing
   if any are missing: Bluetooth scan/advertise/connect from API 31, `NEARBY_WIFI_DEVICES` and
-  notifications from 33, plain location before that. See `MainActivity.requiredPermissions()`.
+  notifications from 33, plain location up to 32 only. See `MainActivity.requiredPermissions()`.
 - **Google Play services is required.** Huawei phones without it and de-Googled ROMs are excluded
   until there is a raw BLE transport.
 - **Brands kill background services.** Samsung and Xiaomi need their own battery screens, not
-  just Android's. dontkillmyapp.com has the per-brand steps. `BootReceiver` restarts the service
-  only if the user had switched it on.
+  just Android's. dontkillmyapp.com has the per-brand steps. `MainActivity` and `BootReceiver`
+  start the service unless the user has pressed Stop (`serviceEnabled`, on by default).
 - **No default arguments on Room DAO methods** — callers pass the limits explicitly.
 - **`LocalHotspot` is `@RequiresApi(O)`**; `MeshService.hotspotController()` gates on SDK level
   and returns null below Android 8.
@@ -186,8 +288,10 @@ not inline.
 - **`INTERNET` is needed to open a socket at all on Android**, not to reach the internet. Hub
   mode binds one for the noticeboard page; without the permission NanoHTTPD fails with
   "Permission denied". The manifest comment explains why it is there, and it should stay.
-- **A PC hub needs each phone paired once in Windows**, and the phone's "Answer a PC hub" switch
-  on. `service not found (10108)` in the node's Bluetooth tab means paired but not listening.
+- **A PC hub needs no pairing, but the phone's "Answer a PC hub" switch must be on** (the default).
+  On the paired fallback, `service not found (10108)` means paired but not listening.
+- **A phone's BLE address changes about every 15 minutes.** Never key anything lasting on it.
+- **The BLE helper is an unsigned exe**, so Smart App Control or antivirus may block it.
 - **`WinBluetooth` is x64 Windows only.** `SOCKET` is declared as a Kotlin `Long`, the struct
   offsets are x64 layouts, and `available()` says so rather than crashing. One file to replace
   for a Linux node (BlueZ over D-Bus).
@@ -209,10 +313,9 @@ Made while writing this code, and recorded in the README:
   compatible with libsodium's `crypto_box_seal`. That only matters if a future ESP32 or iOS node
   uses libsodium, and it should be settled before go-live.
 - **Mailbox ID hashes both keys**, which is what makes addresses self-proving.
-- **Bluetooth Classic RFCOMM, not BLE GATT, for the PC link.** BLE GATT is the better long-term
-  answer and is still what iOS and ESP32 nodes will need, but it means ~247-byte frames to chunk
-  and reassemble, and native WinRT interop on Windows. RFCOMM is a plain stream on both sides and
-  needs only pairing, which the club already does in person for keys.
+- **BLE GATT for the PC link, RFCOMM as the paired fallback.** RFCOMM came first; the user then
+  decided nobody should have to pair a phone, and BLE is the only link where a PC can find one
+  without. It is also what iOS and ESP32 nodes will need.
 - **Swing, not Compose Desktop, for the PC window.** Swing is in the JDK; Compose Desktop brings
   ~80 MB of Skia natives, and no widget code is shared with the phone's Compose UI anyway.
 - **The PC dials and the phone listens.** See the architecture note above.
@@ -220,13 +323,14 @@ Made while writing this code, and recorded in the README:
 ## Known gaps, in rough priority order
 
 1. No club key signing: `keyreg` records are self-proving but nothing marks them "registered at
-   the club", and hubs accept mail from any key, so the anti-spam design is not implemented.
+   the club", and hubs accept mail from any key, so the anti-spam design is not implemented. Any
+   phone can also call itself a hub; confirming hubs by hand is the stand-in.
 2. Secret keys sit in app-private `SharedPreferences` on Android and a plain properties file on
    Windows, not the Keystore or DPAPI (`TODO` on `SecretStore`).
-3. No tests. The crypto round-trip, the `ingest` decision table and `StreamFraming` are the
-   obvious first ones — framing especially, since two implementations now have to agree on it.
-4. No QR scanning, only display plus pasting a contact code.
-5. No home-hub routing: mail goes to whoever will take it.
+3. Tests cover the mailbox, exchange and routing, but not the crypto, `StreamFraming`, the Room
+   migrations or any radio.
+4. No QR scanning on the PC, only pasting a contact code. Phones scan with `ScanActivity`.
+5. Blocking is by address, and a new install is a new address. Club key signing is the real answer.
 6. No assisted mailboxes for people without a smartphone.
 
 The open questions in the hand-off doc that are still open — message limits beyond the current

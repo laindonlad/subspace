@@ -22,59 +22,180 @@ interface RecordDao : RecordStore {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     override suspend fun insertIfNew(record: MeshRecord): Long
 
-    @Query("SELECT EXISTS(SELECT 1 FROM records WHERE id = :id)")
+    @Query(
+        """SELECT EXISTS(SELECT 1 FROM records WHERE id = :id)
+             OR EXISTS(SELECT 1 FROM stubs WHERE id = :id)"""
+    )
     override suspend fun exists(id: String): Boolean
 
-    @Query("SELECT id FROM records WHERE expires > :now LIMIT :limit")
+    @Query(
+        """SELECT id FROM (
+             SELECT id, 0 AS rank, created AS stamp FROM records WHERE expires > :now
+             UNION ALL
+             SELECT id, 1 AS rank, until AS stamp FROM stubs WHERE until > :now)
+           ORDER BY rank, stamp DESC LIMIT :limit"""
+    )
     override suspend fun heldIds(now: Long, limit: Int): List<String>
 
     // ---- what to hand a peer ----
 
-    /** Mail addressed to this peer, plus anything everyone should have. */
     @Query(
-        """SELECT * FROM records
+        "INSERT OR REPLACE INTO stubs (id, until) VALUES (:id, :until)"
+    )
+    override suspend fun putStub(id: String, until: Long)
+
+    @Query(
+        """INSERT OR IGNORE INTO stubs (id, until)
+           SELECT id, :until FROM records WHERE expires <= :now AND kind IN ('mail', 'notice')"""
+    )
+    override suspend fun stubExpired(now: Long, until: Long)
+
+    @Query(
+        """INSERT OR IGNORE INTO stubs (id, until)
+           SELECT r.id, :until FROM records r WHERE r.kind IN ('keyreg', 'hub') AND EXISTS (
+             SELECT 1 FROM records n WHERE n.kind = r.kind AND n.from_mb = r.from_mb
+               AND n.verified = 1 AND n.created > r.created)"""
+    )
+    override suspend fun stubSuperseded(until: Long)
+
+    @Query(
+        """DELETE FROM records WHERE kind IN ('keyreg', 'hub') AND EXISTS (
+             SELECT 1 FROM records n WHERE n.kind = records.kind AND n.from_mb = records.from_mb
+               AND n.verified = 1 AND n.created > records.created)"""
+    )
+    override suspend fun deleteSuperseded(): Int
+
+    @Query(
+        "DELETE FROM stubs WHERE until <= :now"
+    )
+    override suspend fun pruneStubs(now: Long): Int
+
+    @Query(
+        """SELECT id FROM records
            WHERE expires > :now
-             AND (to_mb = :peer OR kind IN ('receipt', 'notice', 'keyreg'))
-           ORDER BY created DESC LIMIT :limit"""
+             AND (to_mb = :peer OR kind IN ('notice', 'keyreg', 'hub'))
+             AND (kind NOT IN ('mail', 'homehub') OR LENGTH(body) > 1)
+           ORDER BY CASE WHEN to_mb = :peer THEN 0 WHEN kind = 'keyreg' THEN 2 ELSE 1 END,
+             created DESC"""
     )
-    override suspend fun forPeer(peer: String, now: Long, limit: Int): List<MeshRecord>
+    override suspend fun idsForPeer(peer: String, now: Long): List<String>
 
-    /** Hubs take everything: they are the mailboxes of record. */
-    @Query("SELECT * FROM records WHERE expires > :now ORDER BY created DESC LIMIT :limit")
-    override suspend fun everything(now: Long, limit: Int): List<MeshRecord>
-
-    /** Undelivered mail a passing phone could carry onward. */
     @Query(
-        """SELECT * FROM records
-           WHERE expires > :now AND kind = 'mail' AND deliveredAt IS NULL AND to_mb <> :peer
-           ORDER BY created ASC LIMIT :limit"""
+        """SELECT id FROM records
+           WHERE expires > :now
+             AND (kind NOT IN ('mail', 'homehub')
+               OR (LENGTH(body) > 1 AND deliveredAt IS NULL AND to_mb <> :me))
+           ORDER BY CASE WHEN kind = 'keyreg' THEN 1 ELSE 0 END, created DESC"""
     )
-    override suspend fun courierLoadFor(peer: String, now: Long, limit: Int): List<MeshRecord>
+    override suspend fun idsForHub(me: String, now: Long): List<String>
+
+    @Query(
+        "SELECT id, ref FROM records WHERE kind = 'receipt' AND expires > :now"
+    )
+    override suspend fun receiptRefs(now: Long): List<ReceiptRef>
+
+    @Query(
+        """SELECT r.id AS id, r.to_mb AS dest, r.via AS via, r.origin AS origin,
+             r.reached AS reached, r.reachedAt AS reachedAt, r.shares AS shares,
+             (SELECT COUNT(*) FROM handed h WHERE h.recordId = r.id AND h.at > :since) AS copies,
+             EXISTS(SELECT 1 FROM handed h WHERE h.recordId = r.id AND h.peer = :peer) AS already
+           FROM records r
+           WHERE r.expires > :now AND r.kind IN ('mail', 'receipt', 'homehub')
+             AND r.deliveredAt IS NULL AND LENGTH(r.body) > 1
+             AND r.to_mb <> :peer AND r.from_mb <> :peer AND r.to_mb <> :me
+           ORDER BY r.created ASC"""
+    )
+    override suspend fun candidates(peer: String, me: String, now: Long, since: Long): List<Candidate>
+
+    @Query(
+        """SELECT id, via, reached, reachedAt FROM records
+           WHERE via IS NOT NULL AND expires > :now AND deliveredAt IS NULL"""
+    )
+    override suspend fun routed(now: Long): List<Routed>
+
+    @Query(
+        "UPDATE records SET via = :via WHERE id = :id"
+    )
+    override suspend fun setVia(id: String, via: String)
+
+    @Query(
+        """UPDATE records SET reached = :band, reachedAt = :at
+           WHERE id = :id AND (reached > :band OR reachedAt < :staleBefore)"""
+    )
+    override suspend fun noteReached(id: String, band: Int, at: Long, staleBefore: Long)
+
+    @Query(
+        "INSERT OR REPLACE INTO handed (recordId, peer, at) VALUES (:recordId, :peer, :at)"
+    )
+    override suspend fun markHanded(recordId: String, peer: String, at: Long)
+
+    @Query("UPDATE records SET shares = MAX(1, shares - :given) WHERE id = :id")
+    override suspend fun spendShares(id: String, given: Int)
+
+    @Query(
+        "DELETE FROM handed WHERE recordId NOT IN (SELECT id FROM records)"
+    )
+    override suspend fun pruneHanded(): Int
+
+    @Query(
+        "SELECT * FROM records WHERE kind = 'receipt' AND ref = :ref"
+    )
+    override suspend fun receiptsFor(ref: String): List<MeshRecord>
+
+    @Query(
+        "SELECT * FROM records WHERE from_mb = :from AND verified = 0 AND LENGTH(body) > 1"
+    )
+    override suspend fun unverifiedFrom(from: String): List<MeshRecord>
+
+    @Query(
+        "UPDATE records SET verified = 1 WHERE id = :id"
+    )
+    override suspend fun markVerified(id: String)
+
+    @Query("SELECT id FROM records WHERE from_mb = :from AND to_mb = :to AND kind = 'mail' AND courier = 1")
+    override suspend fun carriedBetween(from: String, to: String): List<String>
+
+    @Query(
+        """SELECT * FROM records WHERE from_mb = :me AND origin = 'self' AND kind = :kind
+             AND expires > :now ORDER BY created DESC"""
+    )
+    override suspend fun ownOfKind(me: String, kind: String, now: Long): List<MeshRecord>
 
     // ---- reading ----
 
     @Query(
         """SELECT * FROM records
-           WHERE to_mb = :me AND kind = 'mail' ORDER BY created DESC"""
+           WHERE to_mb = :me AND kind = 'mail' AND deletedAt IS NULL
+             AND from_mb NOT IN (SELECT mailboxId FROM blocked)
+           ORDER BY created DESC"""
     )
     override fun inbox(me: String): Flow<List<MeshRecord>>
 
     @Query(
         """SELECT * FROM records
-           WHERE from_mb = :me AND kind = 'mail' ORDER BY created DESC"""
+           WHERE from_mb = :me AND kind = 'mail' AND deletedAt IS NULL ORDER BY created DESC"""
     )
     override fun outbox(me: String): Flow<List<MeshRecord>>
 
-    @Query("SELECT * FROM records WHERE kind = 'notice' AND expires > :now ORDER BY created DESC LIMIT 100")
-    override fun notices(now: Long): Flow<List<MeshRecord>>
+    @Query(
+        """SELECT * FROM records
+           WHERE kind = 'notice' AND expires > :now AND deletedAt IS NULL
+             AND from_mb NOT IN (SELECT mailboxId FROM blocked)
+           ORDER BY created DESC LIMIT :limit"""
+    )
+    override fun notices(now: Long, limit: Int): Flow<List<MeshRecord>>
 
-    @Query("SELECT * FROM records WHERE kind = 'notice' AND expires > :now ORDER BY created DESC LIMIT 100")
-    override suspend fun noticesNow(now: Long): List<MeshRecord>
+    /** The hub's web page, which is other people's board too, so our own deletions do not apply. */
+    @Query("SELECT * FROM records WHERE kind = 'notice' AND expires > :now ORDER BY created DESC LIMIT :limit")
+    override suspend fun noticesNow(now: Long, limit: Int): List<MeshRecord>
 
-    @Query("SELECT COUNT(*) FROM records WHERE to_mb = :mailbox AND kind = 'mail' AND expires > :now")
+    @Query(
+        """SELECT COUNT(*) FROM records
+           WHERE to_mb = :mailbox AND kind = 'mail' AND expires > :now AND LENGTH(body) > 1"""
+    )
     override suspend fun waitingFor(mailbox: String, now: Long): Int
 
-    @Query("SELECT COUNT(*) FROM records WHERE expires > :now")
+    @Query("SELECT COUNT(*) FROM records WHERE expires > :now AND (kind <> 'mail' OR LENGTH(body) > 1)")
     override fun heldCount(now: Long): Flow<Int>
 
     @Query("SELECT * FROM records WHERE id = :id")
@@ -88,11 +209,24 @@ interface RecordDao : RecordStore {
     @Query("UPDATE records SET readAt = :at WHERE id = :id AND readAt IS NULL")
     override suspend fun markRead(id: String, at: Long)
 
+    @Query("UPDATE records SET readAt = :at WHERE id IN (:ids) AND readAt IS NULL")
+    override suspend fun markAllRead(ids: List<String>, at: Long)
+
     @Query("UPDATE records SET text = :text WHERE id = :id")
     override suspend fun setText(id: String, text: String)
 
     @Query("DELETE FROM records WHERE id = :id")
     override suspend fun deleteById(id: String)
+
+    /** A tombstone: the id stays. One byte, because Android reads an empty blob as null. */
+    @Query(
+        """UPDATE records SET deletedAt = :at,
+             text = CASE WHEN kind = 'mail' THEN NULL ELSE text END,
+             body = CASE WHEN kind = 'mail' AND to_mb = :me THEN X'00' ELSE body END
+           WHERE id = :id AND deletedAt IS NULL
+             AND (kind = 'notice' OR (kind = 'mail' AND (to_mb = :me OR from_mb = :me)))"""
+    )
+    override suspend fun deleteForOwner(id: String, me: String, at: Long)
 
     /** A receipt lets every courier drop its copy of the original. */
     @Query("DELETE FROM records WHERE id = :refId AND courier = 1")
@@ -125,4 +259,34 @@ interface ContactDao : ContactStore {
 
     @Query("DELETE FROM contacts WHERE mailboxId = :mailboxId")
     override suspend fun delete(mailboxId: String)
+
+    @Upsert
+    override suspend fun block(blocked: Blocked)
+
+    @Query("DELETE FROM blocked WHERE mailboxId = :mailboxId")
+    override suspend fun unblock(mailboxId: String)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM blocked WHERE mailboxId = :mailboxId)")
+    override suspend fun isBlocked(mailboxId: String): Boolean
+
+    @Query("SELECT * FROM blocked ORDER BY name COLLATE NOCASE ASC")
+    override fun blocked(): Flow<List<Blocked>>
+
+    @Query("SELECT * FROM blocked ORDER BY name COLLATE NOCASE ASC")
+    override suspend fun blockedNow(): List<Blocked>
+
+    @Upsert
+    override suspend fun putRefused(row: Refused)
+
+    @Query("DELETE FROM refused WHERE owner = :owner")
+    override suspend fun clearRefused(owner: String)
+
+    @Query("SELECT COALESCE(MAX(at), 0) FROM refused WHERE owner = :owner")
+    override suspend fun refusedAt(owner: String): Long
+
+    @Query("SELECT EXISTS(SELECT 1 FROM refused WHERE owner = :owner AND sender = :sender)")
+    override suspend fun isRefused(owner: String, sender: String): Boolean
+
+    @Query("DELETE FROM refused WHERE at < :before")
+    override suspend fun forgetRefused(before: Long)
 }

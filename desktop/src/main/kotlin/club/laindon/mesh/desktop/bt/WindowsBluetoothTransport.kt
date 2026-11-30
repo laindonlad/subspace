@@ -10,7 +10,8 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * The PC half of the Bluetooth link: the hub calls each paired phone in turn.
+ * The PC half of the paired Bluetooth link: the hub calls each paired phone in turn. Phones that
+ * are not paired are found and called by [WindowsBleTransport]; nobody has to pair anything.
  *
  * All the initiative is on this side. The phone opens a server socket and waits
  * (`BluetoothSppTransport`), and this walks the Windows pairing list once a minute and dials
@@ -38,6 +39,7 @@ class WindowsBluetoothTransport(
 
     private val running = AtomicBoolean(false)
     private val cooldown = PeerCooldown()
+    private var saidEmpty = false
 
     /** What the last pass saw, for the UI's Bluetooth tab. */
     @Volatile
@@ -67,6 +69,8 @@ class WindowsBluetoothTransport(
         cooldown.clear()
     }
 
+    override fun wake() = dialNow()
+
     /** Try every paired device right now, ignoring the cooldown. The UI's "call now" button. */
     fun dialNow() {
         cooldown.clear()
@@ -78,7 +82,8 @@ class WindowsBluetoothTransport(
                 val devices = WinBluetooth.pairedDevices()
                 lastSeen = devices
                 if (devices.isEmpty()) {
-                    status("No paired devices — pair the phones in Windows Bluetooth settings")
+                    if (!saidEmpty) status("No paired devices, which is fine: phones are found over Bluetooth LE")
+                    saidEmpty = true
                 }
 
                 for (device in devices) {

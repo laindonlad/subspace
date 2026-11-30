@@ -3,14 +3,16 @@ package club.laindon.mesh.sync
 import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.crypto.CryptoBox
 import club.laindon.mesh.crypto.Identity
+import club.laindon.mesh.data.MeshRecord
+import club.laindon.mesh.proto.Held
+import club.laindon.mesh.proto.HeldFilter
 import club.laindon.mesh.proto.Wire
 import club.laindon.mesh.transport.Transport
 import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
@@ -21,10 +23,16 @@ import java.util.concurrent.ConcurrentHashMap
  *
  *   1. hello  - "I am mailbox X, here are my keys, signed." Keys are self-proving: the mailbox ID
  *               is the hash of them, so a stranger's address can be checked without a directory.
- *   2. have   - the ids we already hold, so nothing is sent twice.
- *   3. rec    - one record per frame, anything the peer is missing and should have.
- *   4. done   - nothing more from this side. When both sides are done, hang up so the radio
- *               goes quiet and the next peer gets a turn.
+ *   2. have   - what we already hold, as a filter, so nothing is sent twice. A peer too old for that
+ *               gets the ids, in as many pages as it takes.
+ *   3. prog   - part delivery: how near home a copy of something we both hold has got.
+ *   4. routes - to a phone, where our mail is heading; it answers "carry" with the places it is
+ *               nearer to. Skipped when there is nothing to ask about.
+ *   5. rec    - one record per frame, anything the peer is missing and should have.
+ *   6. done   - nothing more from this side.
+ *   7. bye    - your done reached me, so everything before it did too. When both sides have said
+ *               it, hang up so the radio goes quiet and the next peer gets a turn. Hanging up on
+ *               done alone would cut off whatever the radio had not finished sending.
  *
  * Every step is safe to repeat, arrive late or arrive out of order. A dropped link mid-exchange
  * costs nothing: whatever arrived is kept, and the rest comes next time.
@@ -39,11 +47,19 @@ class SyncEngine(
     private val sessions = ConcurrentHashMap<String, Session>()
 
     private class Session(val peer: Transport.Peer) {
-        val lock = Mutex()
+        /** One queue and one reader, because pages and done only mean anything in order. */
+        val inbox = Channel<JSONObject>(Channel.UNLIMITED)
         val nonce: ByteArray = CryptoBox.randomBytes(16)
         var peerMailbox: String? = null
         var peerIsHub: Boolean = peer.isHub
-        var sentRecords = false
+        var revision = 1
+        var peerNonce = ByteArray(0)
+        val listed = HashSet<String>()
+        var theirs: Held = Held { it in listed }
+        var haveComplete = false
+        var load: Mailbox.Load? = null
+        var mailIn = 0
+        var peerBye = false
         var localDone = false
         var remoteDone = false
         var accepted = 0
@@ -55,6 +71,20 @@ class SyncEngine(
     override fun onPeerConnected(peer: Transport.Peer) {
         val session = Session(peer)
         sessions[peer.id] = session
+        scope.launch {
+            for (json in session.inbox) {
+                try {
+                    handle(session, json)
+                } catch (e: Exception) {
+                    MeshLog.w(TAG, "frame from " + peer.id + " failed", e)
+                }
+            }
+            // The peer hangs up once it has our done and everything before it, and its own goodbye
+            // can be lost in doing so. Guessing wrong only means offering it the same copies again.
+            if (!session.peerBye && session.localDone && session.remoteDone) confirm(session)
+            // Out of frames, so out of range or finished. Anything to pass on starts now.
+            if (session.mailIn > 0) mailbox.relayNow()
+        }
         onEvent("Connected to " + peer.shortCode.ifBlank { peer.id })
 
         val me = mailbox.me
@@ -74,7 +104,9 @@ class SyncEngine(
         // open: the radio should be free for the next phone.
         scope.launch {
             delay(SESSION_TIMEOUT_MS)
-            if (sessions.remove(peer.id) != null) {
+            // This session only: the same phone may have been, gone and come back by now.
+            if (sessions.remove(peer.id, session)) {
+                session.inbox.close()
                 onEvent("Gave up on " + peer.shortCode + " after " + (SESSION_TIMEOUT_MS / 1000) + "s")
                 transport.disconnect(peer.id)
             }
@@ -83,22 +115,18 @@ class SyncEngine(
 
     override fun onPeerLost(peerId: String) {
         sessions.remove(peerId)?.let {
-            onEvent("Link to " + it.peer.shortCode + " dropped: " + it.accepted + " in, " + it.pushed + " out")
+            it.inbox.close() // what has already arrived is still read
+            // The peer can hang up while our own goodbye is still on its way. That is a finish too.
+            val how = if (it.localDone && it.remoteDone) "Synced with " + it.peer.shortCode
+                else "Link to " + it.peer.shortCode + " dropped"
+            onEvent(how + ": " + it.accepted + " in, " + it.pushed + " out")
         }
     }
 
     override fun onFrame(peerId: String, frame: ByteArray) {
         val session = sessions[peerId] ?: return
         val json = Wire.parse(frame) ?: return
-        scope.launch {
-            session.lock.withLock {
-                try {
-                    handle(session, json)
-                } catch (e: Exception) {
-                    MeshLog.w(TAG, "frame from " + peerId + " failed", e)
-                }
-            }
-        }
+        session.inbox.trySend(json)
     }
 
     override fun onStatus(message: String) = onEvent(message)
@@ -113,14 +141,26 @@ class SyncEngine(
             Wire.T_HELLO -> onHello(s, json)
             Wire.T_HAVE -> onHave(s, json)
             Wire.T_REC -> onRecord(s, json)
+            Wire.T_PROGRESS -> if (s.peerMailbox != null) mailbox.noteProgress(Wire.progressFrom(json))
+            Wire.T_ROUTES -> if (s.peerMailbox != null) {
+                transport.send(s.peer.id, Wire.carry(mailbox.carryAnswer(Wire.bandsFrom(json))))
+            }
+            Wire.T_CARRY -> if (s.haveComplete) sendLoad(s, Wire.bandsFrom(json))
             Wire.T_DONE -> {
                 s.remoteDone = true
+                if (s.revision >= 2) transport.send(s.peer.id, Wire.bye()) else confirm(s)
+                closeIfFinished(s)
+            }
+            Wire.T_BYE -> {
+                s.peerBye = true
+                confirm(s)
                 closeIfFinished(s)
             }
         }
     }
 
     private suspend fun onHello(s: Session, json: JSONObject) {
+        if (s.peerMailbox != null) return
         if (json.optString("p") != Wire.PROTOCOL) {
             onEvent("Peer speaks a different protocol version")
             transport.disconnect(s.peer.id)
@@ -152,8 +192,10 @@ class SyncEngine(
             return
         }
 
+        s.peerNonce = nonce
         s.peerMailbox = claimed
         s.peerIsHub = json.optString("mode") == "hub"
+        s.revision = json.optInt("v", 1)
 
         // A verified hello is itself a key announcement, so the next message to this person
         // can be sealed without ever scanning a QR code.
@@ -163,32 +205,68 @@ class SyncEngine(
                     "subspace", "1", claimed,
                     CryptoBox.b64(signPk), CryptoBox.b64(boxPk),
                     s.peer.advertisedName.split("|").getOrNull(2).orEmpty(),
-                ).joinToString(":")
+                ).joinToString(":"),
+                confirmed = false, // the keys are proven; the name is only what they call themselves
             )
         }
 
-        transport.send(s.peer.id, Wire.have(mailbox.heldIds()))
+        mailbox.met(claimed, s.peerIsHub)
+        val held = mailbox.heldIds()
+        if (s.revision >= Wire.FILTERS) {
+            transport.send(s.peer.id, Wire.have(HeldFilter.of(held, HeldFilter.salt(s.nonce, nonce))))
+        } else {
+            Wire.have(held).forEach { transport.send(s.peer.id, it) }
+        }
     }
 
     private suspend fun onHave(s: Session, json: JSONObject) {
         val peerMailbox = s.peerMailbox ?: return // no hello yet: ignore
-        if (s.sentRecords) return
-        s.sentRecords = true
-
-        val theirs = HashSet<String>()
-        json.optJSONArray("ids")?.let { arr ->
-            for (i in 0 until arr.length()) theirs.add(arr.optString(i))
+        if (s.haveComplete) return
+        if (json.has("bits")) {
+            val bits = runCatching { CryptoBox.unb64(json.getString("bits")) }.getOrNull() ?: return
+            s.theirs = HeldFilter.from(bits, HeldFilter.salt(s.peerNonce, s.nonce))
         }
+        json.optJSONArray("ids")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                if (s.listed.size >= MAX_HAVE_IDS) break
+                s.listed.add(arr.optString(i))
+            }
+        }
+        if (json.optBoolean("more")) return
+        s.haveComplete = true
 
-        val toSend = mailbox.recordsFor(peerMailbox, s.peerIsHub, theirs)
-        for (r in toSend) {
+        if (s.revision >= 2) {
+            val progress = mailbox.progressFor(peerMailbox, s.peerIsHub, s.theirs)
+            if (progress.isNotEmpty()) transport.send(s.peer.id, Wire.progress(progress))
+            if (!s.peerIsHub) {
+                val routes = mailbox.routesFor(peerMailbox, s.theirs)
+                if (routes.isNotEmpty()) {
+                    transport.send(s.peer.id, Wire.routes(routes)) // the load follows the answer
+                    return
+                }
+            }
+        }
+        sendLoad(s, emptyMap())
+    }
+
+    private suspend fun sendLoad(s: Session, carry: Map<String, Int>) {
+        val peerMailbox = s.peerMailbox ?: return
+        if (s.load != null) return
+        val load = mailbox.loadFor(peerMailbox, s.peerIsHub, s.theirs, carry)
+        s.load = load
+        for (r in load.records) {
             transport.send(s.peer.id, Wire.rec(r))
             s.pushed++
         }
         transport.send(s.peer.id, Wire.done())
         s.localDone = true
-        onEvent("Sent " + toSend.size + " records to " + s.peer.shortCode)
+        onEvent("Sent " + load.records.size + " records to " + s.peer.shortCode)
         closeIfFinished(s)
+    }
+
+    private suspend fun confirm(s: Session) {
+        val load = s.load ?: return
+        if (s.localDone) mailbox.confirmSent(s.peerMailbox ?: return, s.peerIsHub, load)
     }
 
     private suspend fun onRecord(s: Session, json: JSONObject) {
@@ -197,17 +275,22 @@ class SyncEngine(
 
         val record = json.optJSONObject("r")?.let { Wire.recordFromJson(it) } ?: return
         when (mailbox.ingest(record)) {
-            Mailbox.Ingest.NEW -> s.accepted++
-            Mailbox.Ingest.DUPLICATE -> Unit
+            Mailbox.Ingest.NEW -> {
+                s.accepted++
+                if (record.kind == MeshRecord.KIND_MAIL && record.to != mailbox.mailboxId) s.mailIn++
+            }
+            Mailbox.Ingest.DUPLICATE, Mailbox.Ingest.DROPPED -> Unit
             Mailbox.Ingest.REJECTED -> MeshLog.d(TAG, "rejected record " + record.id)
         }
     }
 
     private fun closeIfFinished(s: Session) {
-        if (s.localDone && s.remoteDone) {
+        if (s.localDone && s.remoteDone && (s.peerBye || s.revision < 2)) {
+            // Out of the map first: the event below is when the UI counts who is linked.
+            sessions.remove(s.peer.id, s)
+            s.inbox.close()
             onEvent("Synced with " + s.peer.shortCode + ": " + s.accepted + " in, " + s.pushed + " out")
             transport.disconnect(s.peer.id)
-            sessions.remove(s.peer.id)
         }
     }
 
@@ -217,7 +300,10 @@ class SyncEngine(
         const val TAG = "SyncEngine"
 
         /** A hostile phone cannot fill our storage in one meeting. */
-        const val MAX_RECORDS_PER_SESSION = 400
+        const val MAX_RECORDS_PER_SESSION = Mailbox.MEETING_LIMIT
+
+        /** And cannot fill our memory with a list of ids. */
+        const val MAX_HAVE_IDS = 20_000
 
         /** Long enough for a few hundred records over Bluetooth, short enough to free the radio. */
         const val SESSION_TIMEOUT_MS = 90_000L

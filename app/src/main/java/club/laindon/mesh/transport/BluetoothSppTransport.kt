@@ -36,8 +36,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * ### Pairing
  *
- * The devices must be paired before Windows can open the link — a one-off at the club, on the
- * same visit as registering the key in person, which the design already requires.
+ * The devices must be paired before Windows can open *this* link. Nobody needs to: a PC finds
+ * phones over [BleGattTransport] with no pairing at all. This one stays as the faster link for
+ * phones that happen to be paired, and for PCs or phones whose BLE does not work.
  *
  * The listen is *insecure* in Bluetooth's sense (no link-level authentication demanded on the
  * incoming connection), which stops a pairing dialog appearing on a phone in someone's pocket
@@ -61,12 +62,6 @@ class BluetoothSppTransport(context: Context) : StreamTransport("Bluetooth RFCOM
             status("No Bluetooth hardware on this phone")
             return
         }
-        if (!adapter.isEnabled) {
-            // Not fatal: the service outlives this, and the user may switch Bluetooth on later.
-            status("Bluetooth is off — a PC hub cannot reach this phone until it is on")
-            return
-        }
-
         running.set(true)
         val thread = Thread({ acceptLoop(adapter) }, "subspace-rfcomm-accept")
         thread.isDaemon = true
@@ -83,11 +78,17 @@ class BluetoothSppTransport(context: Context) : StreamTransport("Bluetooth RFCOM
     private fun acceptLoop(adapter: BluetoothAdapter) {
         while (running.get()) {
             try {
+                if (!adapter.isEnabled) {
+                    // Not fatal: the service outlives this, and it may be switched on later.
+                    say("Bluetooth is off — a PC hub cannot reach this phone until it is on")
+                    Thread.sleep(RETRY_MS)
+                    continue
+                }
                 val socket = adapter.listenUsingInsecureRfcommWithServiceRecord(
                     SERVICE_NAME, SERVICE_UUID,
                 )
                 server = socket
-                status("Reachable from a PC hub over Bluetooth")
+                say("Reachable from a paired PC hub")
 
                 while (running.get()) {
                     // Blocks until a PC calls. accept() may be called again straight away, so
@@ -98,7 +99,7 @@ class BluetoothSppTransport(context: Context) : StreamTransport("Bluetooth RFCOM
             } catch (e: Exception) {
                 if (!running.get()) return
                 MeshLog.w(TAG, "RFCOMM accept failed", e)
-                status("Bluetooth listen failed: " + e.message)
+                say("Bluetooth listen failed: " + e.message)
                 // Usually the radio being cycled. Wait, then re-register the service record.
                 Thread.sleep(RETRY_MS)
             } finally {
@@ -106,6 +107,15 @@ class BluetoothSppTransport(context: Context) : StreamTransport("Bluetooth RFCOM
                 server = null
             }
         }
+    }
+
+    private var said = ""
+
+    /** Retries would otherwise fill the activity log with the same line every ten seconds. */
+    private fun say(message: String) {
+        if (message == said) return
+        said = message
+        status(message)
     }
 
     @SuppressLint("MissingPermission")

@@ -11,6 +11,11 @@ import android.content.Context
 class Prefs(context: Context) : Settings {
     private val p = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    init {
+        // A hub used to be able to say where it stood.
+        if (p.contains("hub_place")) p.edit().remove("hub_place").apply()
+    }
+
     override var isHub: Boolean
         get() = p.getBoolean(K_HUB, false)
         set(v) = p.edit().putBoolean(K_HUB, v).apply()
@@ -19,9 +24,12 @@ class Prefs(context: Context) : Settings {
         get() = p.getString(K_NAME, "") ?: ""
         set(v) = p.edit().putString(K_NAME, v).apply()
 
-    /** Set when the user has asked the service to run; survives reboot for hub phones. */
+    /**
+     * Whether the mesh should be running. On until someone presses Stop, so a new phone meshes
+     * without being set up; Stop is remembered across restarts of the app and the phone.
+     */
     override var serviceEnabled: Boolean
-        get() = p.getBoolean(K_SERVICE, false)
+        get() = p.getBoolean(K_SERVICE, true)
         set(v) = p.edit().putBoolean(K_SERVICE, v).apply()
 
     /** Storage ceiling for other people's mail, in bytes. */
@@ -34,16 +42,35 @@ class Prefs(context: Context) : Settings {
         get() = p.getInt(K_EXPIRY, 30)
         set(v) = p.edit().putInt(K_EXPIRY, v).apply()
 
+    override var copies: Int
+        get() = p.getInt(K_COPIES, Mailbox.SHARES)
+        set(v) = p.edit().putInt(K_COPIES, v).apply()
+
+    override var homeHub: String
+        get() = p.getString(K_HOME_HUB, "") ?: ""
+        set(v) = p.edit().putString(K_HOME_HUB, v).apply()
+
+    override var homeHubAt: Long
+        get() = p.getLong(K_HOME_HUB_AT, 0L)
+        set(v) = p.edit().putLong(K_HOME_HUB_AT, v).apply()
+
+    override var blockedAt: Long
+        get() = p.getLong(K_BLOCKED_AT, 0L)
+        set(v) = p.edit().putLong(K_BLOCKED_AT, v).apply()
+
+    override var rooms: String
+        get() = p.getString(K_ROOMS, "") ?: ""
+        set(v) = p.edit().putString(K_ROOMS, v).apply()
+
     /**
-     * Whether this phone also listens on a Bluetooth server socket for the PC hub to call.
+     * Whether this phone lets a PC hub find and call it.
      *
-     * Off by default: it is one more radio to keep awake, and a phone-only cluster has no use for
-     * it. Turn it on for the phones that should be able to reach a Windows or N100 hub, which in
-     * practice means all of them once there is one. Not part of [Settings], because the desktop
+     * On by default, so that meeting a hub needs no setup: one low-power BLE advert a second and
+     * an idle server socket is what it costs. Not part of [Settings], because the desktop
      * node is always the dialling side and so has no equivalent switch.
      */
     var bluetoothLink: Boolean
-        get() = p.getBoolean(K_BT_LINK, false)
+        get() = p.getBoolean(K_BT_LINK, true)
         set(v) = p.edit().putBoolean(K_BT_LINK, v).apply()
 
     private companion object {
@@ -52,6 +79,11 @@ class Prefs(context: Context) : Settings {
         const val K_SERVICE = "service_enabled"
         const val K_CAP = "courier_cap"
         const val K_EXPIRY = "expiry_days"
+        const val K_COPIES = "copies"
+        const val K_HOME_HUB = "home_hub"
+        const val K_HOME_HUB_AT = "home_hub_at"
+        const val K_BLOCKED_AT = "blocked_at"
+        const val K_ROOMS = "rooms"
         const val K_BT_LINK = "bluetooth_link"
     }
 }

@@ -1,5 +1,6 @@
 package club.laindon.mesh.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -14,7 +15,27 @@ data class Contact(
     /** True once the club's signing key has vouched for this identity (keyreg record seen). */
     val clubSigned: Boolean = false,
     val addedAt: Long = System.currentTimeMillis(),
+    /**
+     * True once the person using this device has deliberately added or checked this contact.
+     * Anyone met on the mesh becomes a contact, under whatever name they chose: the keys prove
+     * the address, and nothing proves the name. Local only, never transmitted.
+     */
+    @ColumnInfo(defaultValue = "0") val confirmed: Boolean = false,
+    /** True for a hub, by its own word. */
+    @ColumnInfo(defaultValue = "0") val isHub: Boolean = false,
+    /** When this phone last met this hub. Never kept for people, and never transmitted. */
+    @ColumnInfo(defaultValue = "0") val lastMet: Long = 0,
+    /** When [homeHub] was declared, so that an old declaration cannot replace a newer one. */
+    @ColumnInfo(defaultValue = "0") val homeHubAt: Long = 0,
 ) {
-    override fun equals(other: Any?): Boolean = other is Contact && other.mailboxId == mailboxId
+    /** Someone vouches for the name as well as the keys: the owner of this device, or the club. */
+    val trusted: Boolean get() = confirmed || clubSigned
+
+    // The mailbox ID is the hash of both keys, so the arrays need no comparing. Everything that can
+    // change does: the phone's screens skip an update that is equal to what they already show.
+    override fun equals(other: Any?): Boolean = other is Contact &&
+        other.mailboxId == mailboxId && other.name == name && other.homeHub == homeHub &&
+        other.clubSigned == clubSigned && other.confirmed == confirmed && other.isHub == isHub &&
+        other.lastMet == lastMet && other.homeHubAt == homeHubAt
     override fun hashCode(): Int = mailboxId.hashCode()
 }

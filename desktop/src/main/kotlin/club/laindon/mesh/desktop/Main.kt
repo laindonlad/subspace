@@ -75,9 +75,8 @@ private fun listPairedDevices() {
     if (devices.isEmpty()) {
         println("Nothing is paired with this PC.")
         println()
-        println("Pair each phone once, in Windows Settings > Bluetooth & devices > Add device.")
-        println("The phone also needs the app's Bluetooth link switch turned on — this PC does")
-        println("the calling, the phone only answers.")
+        println("That is fine: phones in range are found over Bluetooth Low Energy without pairing.")
+        println("The phone needs the mesh started and the app's \"Answer a PC hub\" switch on.")
         return
     }
     println("Paired devices:")
@@ -111,7 +110,8 @@ private val USAGE = """
     Settings live in settings.properties in the data directory and are plain text; edit them
     with the node stopped. The ones that matter:
 
-      bluetooth = true         call paired phones over Bluetooth RFCOMM
+      bluetooth.le = true      find and call phones in range, no pairing needed
+      bluetooth = true         also call paired phones over Bluetooth RFCOMM
       bluetooth.phones.only    skip paired devices that are not a phone or a computer
       hub = true               take everything from every peer; serve the noticeboard
       web.port = 8080          the noticeboard page, 0 to switch it off

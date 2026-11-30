@@ -47,7 +47,7 @@ object AndroidMesh {
      * Send the shared code's logging to logcat, so the one command worth knowing during a field
      * test keeps working unchanged:
      *
-     *     adb logcat -s NearbyTransport:V SyncEngine:V Mailbox:V MeshService:V
+     *     adb logcat -s NearbyTransport:V BleGatt:V SyncEngine:V Mailbox:V MeshService:V
      */
     fun installLogSink() {
         MeshLog.sink = object : MeshLog.Sink {

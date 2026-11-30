@@ -33,6 +33,12 @@ class Identity private constructor(
         ).joinToString(":")
 
     companion object {
+        /**
+         * The whole mailbox ID, spaced for reading aloud. For checking a person in front of you:
+         * the short code is 20 bits, which a laptop can forge in seconds.
+         */
+        fun groupedAddress(mailboxId: String): String = mailboxId.chunked(4).joinToString(" ")
+
         private const val PREFS = "identity"
         private const val K_SIGN_SK = "sign_sk"
         private const val K_SIGN_PK = "sign_pk"

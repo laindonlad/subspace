@@ -1,9 +1,14 @@
 package club.laindon.mesh.desktop.store
 
+import club.laindon.mesh.data.Blocked
+import club.laindon.mesh.data.Candidate
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.ContactStore
 import club.laindon.mesh.data.MeshRecord
+import club.laindon.mesh.data.ReceiptRef
 import club.laindon.mesh.data.RecordStore
+import club.laindon.mesh.data.Refused
+import club.laindon.mesh.data.Routed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,7 +78,12 @@ class SqliteStore(databaseFile: File) {
                      readAt INTEGER,
                      courier INTEGER NOT NULL,
                      ref TEXT,
-                     verified INTEGER NOT NULL
+                     verified INTEGER NOT NULL,
+                     deletedAt INTEGER,
+                     via TEXT,
+                     reached INTEGER NOT NULL DEFAULT 99,
+                     reachedAt INTEGER NOT NULL DEFAULT 0,
+                     shares INTEGER NOT NULL DEFAULT 1
                    )"""
             )
             statement.execute("CREATE INDEX IF NOT EXISTS index_records_to_mb ON records (to_mb)")
@@ -89,7 +99,69 @@ class SqliteStore(databaseFile: File) {
                      boxPublic BLOB NOT NULL,
                      homeHub TEXT,
                      clubSigned INTEGER NOT NULL,
-                     addedAt INTEGER NOT NULL
+                     addedAt INTEGER NOT NULL,
+                     confirmed INTEGER NOT NULL DEFAULT 0,
+                     isHub INTEGER NOT NULL DEFAULT 0,
+                     lastMet INTEGER NOT NULL DEFAULT 0,
+                     homeHubAt INTEGER NOT NULL DEFAULT 0
+                   )"""
+            )
+            // The phone's MeshDb migration 1 to 2, for a database made before this column existed.
+            fun has(table: String, column: String) =
+                statement.executeQuery("PRAGMA table_info($table)").use { r ->
+                    generateSequence { if (r.next()) r.getString("name") else null }.any { it == column }
+                }
+            if (!has("contacts", "confirmed")) {
+                statement.execute("ALTER TABLE contacts ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0")
+            }
+            // And its migration 2 to 3.
+            if (!has("records", "deletedAt")) {
+                statement.execute("ALTER TABLE records ADD COLUMN deletedAt INTEGER")
+            }
+            // And its migration 3 to 4.
+            listOf(
+                "via TEXT", "reached INTEGER NOT NULL DEFAULT 99", "reachedAt INTEGER NOT NULL DEFAULT 0",
+            ).forEach {
+                if (!has("records", it.substringBefore(' '))) {
+                    statement.execute("ALTER TABLE records ADD COLUMN $it")
+                }
+            }
+            // And its migration 6 to 7.
+            if (!has("records", "shares")) {
+                statement.execute("ALTER TABLE records ADD COLUMN shares INTEGER NOT NULL DEFAULT 1")
+                statement.execute("UPDATE records SET shares = 16 WHERE origin = 'self' AND deliveredAt IS NULL")
+            }
+            listOf(
+                "isHub INTEGER NOT NULL DEFAULT 0",
+                "lastMet INTEGER NOT NULL DEFAULT 0", "homeHubAt INTEGER NOT NULL DEFAULT 0",
+            ).forEach {
+                if (!has("contacts", it.substringBefore(' '))) {
+                    statement.execute("ALTER TABLE contacts ADD COLUMN $it")
+                }
+            }
+            // And its migration 7 to 8.
+            if (has("contacts", "place")) statement.execute("ALTER TABLE contacts DROP COLUMN place")
+            statement.execute(
+                "CREATE TABLE IF NOT EXISTS stubs (id TEXT NOT NULL PRIMARY KEY, until INTEGER NOT NULL)"
+            )
+            statement.execute("CREATE INDEX IF NOT EXISTS index_stubs_until ON stubs (until)")
+            // Its migration 5 to 6.
+            statement.execute(
+                """CREATE TABLE IF NOT EXISTS refused (
+                     owner TEXT NOT NULL, sender TEXT NOT NULL, at INTEGER NOT NULL,
+                     PRIMARY KEY (owner, sender)
+                   )"""
+            )
+            // Its migration 4 to 5.
+            statement.execute(
+                """CREATE TABLE IF NOT EXISTS blocked (
+                     mailboxId TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL
+                   )"""
+            )
+            statement.execute(
+                """CREATE TABLE IF NOT EXISTS handed (
+                     recordId TEXT NOT NULL, peer TEXT NOT NULL, at INTEGER NOT NULL,
+                     PRIMARY KEY (recordId, peer)
                    )"""
             )
         }
@@ -115,8 +187,9 @@ class SqliteStore(databaseFile: File) {
             db.prepareStatement(
                 """INSERT OR IGNORE INTO records
                      (id, to_mb, from_mb, created, expires, kind, body, sig,
-                      receivedAt, origin, "text", deliveredAt, readAt, courier, ref, verified)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+                      receivedAt, origin, "text", deliveredAt, readAt, courier, ref, verified,
+                      deletedAt, via, reached, reachedAt, shares)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
             ).use { s ->
                 s.setString(1, record.id)
                 s.setString(2, record.to)
@@ -134,6 +207,11 @@ class SqliteStore(databaseFile: File) {
                 s.setInt(14, if (record.courier) 1 else 0)
                 s.setString(15, record.ref)
                 s.setInt(16, if (record.verified) 1 else 0)
+                s.setNullableLong(17, record.deletedAt)
+                s.setString(18, record.via)
+                s.setInt(19, record.reached)
+                s.setLong(20, record.reachedAt)
+                s.setInt(21, record.shares)
                 if (s.executeUpdate() > 0) 1L else -1L
             }
         }
@@ -151,12 +229,31 @@ class SqliteStore(databaseFile: File) {
             write { update("UPDATE records SET readAt = ? WHERE id = ? AND readAt IS NULL", at, id) }
         }
 
+        override suspend fun markAllRead(ids: List<String>, at: Long) {
+            val marks = ids.joinToString(",") { "?" }
+            write { update("UPDATE records SET readAt = ? WHERE id IN ($marks) AND readAt IS NULL", at, *ids.toTypedArray()) }
+        }
+
         override suspend fun setText(id: String, text: String) {
             write { update("UPDATE records SET \"text\" = ? WHERE id = ?", text, id) }
         }
 
         override suspend fun deleteById(id: String) {
             write { update("DELETE FROM records WHERE id = ?", id) }
+        }
+
+        /** A tombstone: the id stays. One byte, as on the phone. */
+        override suspend fun deleteForOwner(id: String, me: String, at: Long) {
+            write {
+                update(
+                    """UPDATE records SET deletedAt = ?,
+                         "text" = CASE WHEN kind = 'mail' THEN NULL ELSE "text" END,
+                         body = CASE WHEN kind = 'mail' AND to_mb = ? THEN X'00' ELSE body END
+                       WHERE id = ? AND deletedAt IS NULL
+                         AND (kind = 'notice' OR (kind = 'mail' AND (to_mb = ? OR from_mb = ?)))""",
+                    at, me, id, me, me,
+                )
+            }
         }
 
         /** A receipt lets every courier drop its copy of the original. */
@@ -168,59 +265,199 @@ class SqliteStore(databaseFile: File) {
             write { update("DELETE FROM records WHERE expires <= ?", now) }
 
         override suspend fun exists(id: String): Boolean = read {
-            query("SELECT 1 FROM records WHERE id = ? LIMIT 1", id) { it.next() }
+            query(
+                """SELECT EXISTS(SELECT 1 FROM records WHERE id = ?)
+                 OR EXISTS(SELECT 1 FROM stubs WHERE id = ?)""",
+                id, id,
+            ) { it.next() && it.getInt(1) != 0 }
         }
 
         override suspend fun heldIds(now: Long, limit: Int): List<String> = read {
-            query("SELECT id FROM records WHERE expires > ? LIMIT ?", now, limit) { rs ->
-                buildList { while (rs.next()) add(rs.getString(1)) }
+            query(
+                """SELECT id FROM (
+                 SELECT id, 0 AS rank, created AS stamp FROM records WHERE expires > ?
+                 UNION ALL
+                 SELECT id, 1 AS rank, until AS stamp FROM stubs WHERE until > ?)
+               ORDER BY rank, stamp DESC LIMIT ?""",
+                now, now, limit,
+            ) { it.strings() }
+        }
+
+        override suspend fun putStub(id: String, until: Long) {
+            write { update(
+                "INSERT OR REPLACE INTO stubs (id, until) VALUES (?, ?)",
+                id, until,
+            ) }
+        }
+
+        override suspend fun stubExpired(now: Long, until: Long) {
+            write { update(
+                """INSERT OR IGNORE INTO stubs (id, until)
+               SELECT id, ? FROM records WHERE expires <= ? AND kind IN ('mail', 'notice')""",
+                until, now,
+            ) }
+        }
+
+        override suspend fun stubSuperseded(until: Long) {
+            write { update(
+                """INSERT OR IGNORE INTO stubs (id, until)
+               SELECT r.id, ? FROM records r WHERE r.kind IN ('keyreg', 'hub') AND EXISTS (
+                 SELECT 1 FROM records n WHERE n.kind = r.kind AND n.from_mb = r.from_mb
+                   AND n.verified = 1 AND n.created > r.created)""",
+                until,
+            ) }
+        }
+
+        override suspend fun deleteSuperseded(): Int =
+            write { update(
+                """DELETE FROM records WHERE kind IN ('keyreg', 'hub') AND EXISTS (
+                 SELECT 1 FROM records n WHERE n.kind = records.kind AND n.from_mb = records.from_mb
+                   AND n.verified = 1 AND n.created > records.created)""",
+            ) }
+
+        override suspend fun pruneStubs(now: Long): Int =
+            write { update(
+                "DELETE FROM stubs WHERE until <= ?",
+                now,
+            ) }
+
+        override suspend fun idsForPeer(peer: String, now: Long): List<String> = read {
+            query(
+                """SELECT id FROM records
+               WHERE expires > ?
+                 AND (to_mb = ? OR kind IN ('notice', 'keyreg', 'hub'))
+                 AND (kind NOT IN ('mail', 'homehub') OR LENGTH(body) > 1)
+               ORDER BY CASE WHEN to_mb = ? THEN 0 WHEN kind = 'keyreg' THEN 2 ELSE 1 END,
+                 created DESC""",
+                now, peer, peer,
+            ) { it.strings() }
+        }
+
+        override suspend fun idsForHub(me: String, now: Long): List<String> = read {
+            query(
+                """SELECT id FROM records
+               WHERE expires > ?
+                 AND (kind NOT IN ('mail', 'homehub')
+                   OR (LENGTH(body) > 1 AND deliveredAt IS NULL AND to_mb <> ?))
+               ORDER BY CASE WHEN kind = 'keyreg' THEN 1 ELSE 0 END, created DESC""",
+                now, me,
+            ) { it.strings() }
+        }
+
+        override suspend fun receiptRefs(now: Long): List<ReceiptRef> = read {
+            query(
+                "SELECT id, ref FROM records WHERE kind = 'receipt' AND expires > ?",
+                now,
+            ) { rs -> buildList { while (rs.next()) add(ReceiptRef(rs.getString(1), rs.getString(2))) } }
+        }
+
+        override suspend fun candidates(peer: String, me: String, now: Long, since: Long): List<Candidate> = read {
+            query(
+                """SELECT r.id AS id, r.to_mb AS dest, r.via AS via, r.origin AS origin,
+                 r.reached AS reached, r.reachedAt AS reachedAt, r.shares AS shares,
+                 (SELECT COUNT(*) FROM handed h WHERE h.recordId = r.id AND h.at > ?) AS copies,
+                 EXISTS(SELECT 1 FROM handed h WHERE h.recordId = r.id AND h.peer = ?) AS already
+               FROM records r
+               WHERE r.expires > ? AND r.kind IN ('mail', 'receipt', 'homehub')
+                 AND r.deliveredAt IS NULL AND LENGTH(r.body) > 1
+                 AND r.to_mb <> ? AND r.from_mb <> ? AND r.to_mb <> ?
+               ORDER BY r.created ASC""",
+                since, peer, now, peer, peer, me,
+            ) { it.candidates() }
+        }
+
+        override suspend fun routed(now: Long): List<Routed> = read {
+            query(
+                """SELECT id, via, reached, reachedAt FROM records
+               WHERE via IS NOT NULL AND expires > ? AND deliveredAt IS NULL""",
+                now,
+            ) { rs ->
+                buildList {
+                    while (rs.next()) add(Routed(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getLong(4)))
+                }
             }
         }
 
-        /** Mail addressed to this peer, plus anything everyone should have. */
-        override suspend fun forPeer(peer: String, now: Long, limit: Int): List<MeshRecord> = read {
+        override suspend fun setVia(id: String, via: String) {
+            write { update(
+                "UPDATE records SET via = ? WHERE id = ?",
+                via, id,
+            ) }
+        }
+
+        override suspend fun noteReached(id: String, band: Int, at: Long, staleBefore: Long) {
+            write { update(
+                """UPDATE records SET reached = ?, reachedAt = ?
+               WHERE id = ? AND (reached > ? OR reachedAt < ?)""",
+                band, at, id, band, staleBefore,
+            ) }
+        }
+
+        override suspend fun spendShares(id: String, given: Int) {
+            write { update("UPDATE records SET shares = MAX(1, shares - ?) WHERE id = ?", given, id) }
+        }
+
+        override suspend fun markHanded(recordId: String, peer: String, at: Long) {
+            write { update(
+                "INSERT OR REPLACE INTO handed (recordId, peer, at) VALUES (?, ?, ?)",
+                recordId, peer, at,
+            ) }
+        }
+
+        override suspend fun pruneHanded(): Int =
+            write { update(
+                "DELETE FROM handed WHERE recordId NOT IN (SELECT id FROM records)",
+            ) }
+
+        override suspend fun receiptsFor(ref: String): List<MeshRecord> = read {
             query(
-                """SELECT * FROM records
-                   WHERE expires > ?
-                     AND (to_mb = ? OR kind IN ('receipt', 'notice', 'keyreg'))
-                   ORDER BY created DESC LIMIT ?""",
-                now, peer, limit,
+                "SELECT * FROM records WHERE kind = 'receipt' AND ref = ?",
+                ref,
             ) { it.records() }
         }
 
-        /** Hubs take everything: they are the mailboxes of record. */
-        override suspend fun everything(now: Long, limit: Int): List<MeshRecord> = read {
+        override suspend fun unverifiedFrom(from: String): List<MeshRecord> = read {
             query(
-                "SELECT * FROM records WHERE expires > ? ORDER BY created DESC LIMIT ?",
-                now, limit,
+                "SELECT * FROM records WHERE from_mb = ? AND verified = 0 AND LENGTH(body) > 1",
+                from,
             ) { it.records() }
         }
 
-        /** Undelivered mail a passing phone could carry onward. */
-        override suspend fun courierLoadFor(
-            peer: String,
-            now: Long,
-            limit: Int,
-        ): List<MeshRecord> = read {
+        override suspend fun markVerified(id: String) {
+            write { update(
+                "UPDATE records SET verified = 1 WHERE id = ?",
+                id,
+            ) }
+        }
+
+        override suspend fun carriedBetween(from: String, to: String): List<String> = read {
             query(
-                """SELECT * FROM records
-                   WHERE expires > ? AND kind = 'mail' AND deliveredAt IS NULL AND to_mb <> ?
-                   ORDER BY created ASC LIMIT ?""",
-                now, peer, limit,
+                "SELECT id FROM records WHERE from_mb = ? AND to_mb = ? AND kind = 'mail' AND courier = 1",
+                from, to,
+            ) { it.strings() }
+        }
+
+        override suspend fun ownOfKind(me: String, kind: String, now: Long): List<MeshRecord> = read {
+            query(
+                """SELECT * FROM records WHERE from_mb = ? AND origin = 'self' AND kind = ?
+                 AND expires > ? ORDER BY created DESC""",
+                me, kind, now,
             ) { it.records() }
         }
 
-        override suspend fun noticesNow(now: Long): List<MeshRecord> = read {
+        /** The hub's web page, which is other people's board too, so our own deletions do not apply. */
+        override suspend fun noticesNow(now: Long, limit: Int): List<MeshRecord> = read {
             query(
                 """SELECT * FROM records WHERE kind = 'notice' AND expires > ?
-                   ORDER BY created DESC LIMIT 100""",
-                now,
+                   ORDER BY created DESC LIMIT ?""",
+                now, limit,
             ) { it.records() }
         }
 
         override suspend fun waitingFor(mailbox: String, now: Long): Int = read {
             query(
-                "SELECT COUNT(*) FROM records WHERE to_mb = ? AND kind = 'mail' AND expires > ?",
+                """SELECT COUNT(*) FROM records
+                   WHERE to_mb = ? AND kind = 'mail' AND expires > ? AND LENGTH(body) > 1""",
                 mailbox, now,
             ) { if (it.next()) it.getInt(1) else 0 }
         }
@@ -244,29 +481,38 @@ class SqliteStore(databaseFile: File) {
 
         override fun inbox(me: String): Flow<List<MeshRecord>> = watch {
             query(
-                "SELECT * FROM records WHERE to_mb = ? AND kind = 'mail' ORDER BY created DESC",
+                """SELECT * FROM records
+                   WHERE to_mb = ? AND kind = 'mail' AND deletedAt IS NULL
+                     AND from_mb NOT IN (SELECT mailboxId FROM blocked)
+                   ORDER BY created DESC""",
                 me,
             ) { it.records() }
         }
 
         override fun outbox(me: String): Flow<List<MeshRecord>> = watch {
             query(
-                "SELECT * FROM records WHERE from_mb = ? AND kind = 'mail' ORDER BY created DESC",
+                """SELECT * FROM records
+                   WHERE from_mb = ? AND kind = 'mail' AND deletedAt IS NULL ORDER BY created DESC""",
                 me,
             ) { it.records() }
         }
 
-        override fun notices(now: Long): Flow<List<MeshRecord>> = watch {
+        override fun notices(now: Long, limit: Int): Flow<List<MeshRecord>> = watch {
             // `now` is captured when the flow is built, exactly as Room's version is.
             query(
-                """SELECT * FROM records WHERE kind = 'notice' AND expires > ?
-                   ORDER BY created DESC LIMIT 100""",
-                now,
+                """SELECT * FROM records
+                   WHERE kind = 'notice' AND expires > ? AND deletedAt IS NULL
+                     AND from_mb NOT IN (SELECT mailboxId FROM blocked)
+                   ORDER BY created DESC LIMIT ?""",
+                now, limit,
             ) { it.records() }
         }
 
         override fun heldCount(now: Long): Flow<Int> = watch {
-            query("SELECT COUNT(*) FROM records WHERE expires > ?", now) {
+            query(
+                "SELECT COUNT(*) FROM records WHERE expires > ? AND (kind <> 'mail' OR LENGTH(body) > 1)",
+                now,
+            ) {
                 if (it.next()) it.getInt(1) else 0
             }
         }
@@ -280,14 +526,19 @@ class SqliteStore(databaseFile: File) {
             write {
                 db.prepareStatement(
                     """INSERT INTO contacts
-                         (mailboxId, name, signPublic, boxPublic, homeHub, clubSigned, addedAt)
-                       VALUES (?,?,?,?,?,?,?)
+                         (mailboxId, name, signPublic, boxPublic, homeHub, clubSigned, addedAt, confirmed,
+                          isHub, lastMet, homeHubAt)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(mailboxId) DO UPDATE SET
                          name = excluded.name,
                          signPublic = excluded.signPublic,
                          boxPublic = excluded.boxPublic,
                          homeHub = excluded.homeHub,
-                         clubSigned = excluded.clubSigned"""
+                         clubSigned = excluded.clubSigned,
+                         confirmed = excluded.confirmed,
+                         isHub = excluded.isHub,
+                         lastMet = excluded.lastMet,
+                         homeHubAt = excluded.homeHubAt"""
                 ).use { s ->
                     s.setString(1, contact.mailboxId)
                     s.setString(2, contact.name)
@@ -296,6 +547,10 @@ class SqliteStore(databaseFile: File) {
                     s.setString(5, contact.homeHub)
                     s.setInt(6, if (contact.clubSigned) 1 else 0)
                     s.setLong(7, contact.addedAt)
+                    s.setInt(8, if (contact.confirmed) 1 else 0)
+                    s.setInt(9, if (contact.isHub) 1 else 0)
+                    s.setLong(10, contact.lastMet)
+                    s.setLong(11, contact.homeHubAt)
                     s.executeUpdate()
                 }
             }
@@ -318,6 +573,63 @@ class SqliteStore(databaseFile: File) {
         override suspend fun delete(mailboxId: String) {
             write { update("DELETE FROM contacts WHERE mailboxId = ?", mailboxId) }
         }
+
+        override suspend fun block(blocked: Blocked) {
+            write {
+                update(
+                    "INSERT OR REPLACE INTO blocked (mailboxId, name, at) VALUES (?, ?, ?)",
+                    blocked.mailboxId, blocked.name, blocked.at,
+                )
+            }
+        }
+
+        override suspend fun unblock(mailboxId: String) {
+            write { update("DELETE FROM blocked WHERE mailboxId = ?", mailboxId) }
+        }
+
+        override suspend fun isBlocked(mailboxId: String): Boolean = read {
+            query("SELECT 1 FROM blocked WHERE mailboxId = ?", mailboxId) { it.next() }
+        }
+
+        override fun blocked(): Flow<List<Blocked>> = watch { blockedRows() }
+
+        override suspend fun blockedNow(): List<Blocked> = read { blockedRows() }
+
+        override suspend fun putRefused(row: Refused) {
+            write {
+                update(
+                    "INSERT OR REPLACE INTO refused (owner, sender, at) VALUES (?, ?, ?)",
+                    row.owner, row.sender, row.at,
+                )
+            }
+        }
+
+        override suspend fun clearRefused(owner: String) {
+            write { update("DELETE FROM refused WHERE owner = ?", owner) }
+        }
+
+        override suspend fun refusedAt(owner: String): Long = read {
+            query("SELECT COALESCE(MAX(at), 0) FROM refused WHERE owner = ?", owner) {
+                if (it.next()) it.getLong(1) else 0L
+            }
+        }
+
+        override suspend fun isRefused(owner: String, sender: String): Boolean = read {
+            query("SELECT 1 FROM refused WHERE owner = ? AND sender = ?", owner, sender) { it.next() }
+        }
+
+        override suspend fun forgetRefused(before: Long) {
+            write { update("DELETE FROM refused WHERE at < ?", before) }
+        }
+
+        private fun blockedRows(): List<Blocked> =
+            query("SELECT * FROM blocked ORDER BY name COLLATE NOCASE ASC") { rs ->
+                buildList {
+                    while (rs.next()) {
+                        add(Blocked(rs.getString("mailboxId"), rs.getString("name"), rs.getLong("at")))
+                    }
+                }
+            }
     }
 
     // ---- plumbing, shared by both ----------------------------------------
@@ -387,6 +699,31 @@ class SqliteStore(databaseFile: File) {
                     courier = getInt("courier") != 0,
                     ref = getString("ref"),
                     verified = getInt("verified") != 0,
+                    deletedAt = nullableLong("deletedAt"),
+                    via = getString("via"),
+                    reached = getInt("reached"),
+                    reachedAt = getLong("reachedAt"),
+                    shares = getInt("shares"),
+                )
+            )
+        }
+    }
+
+    private fun ResultSet.strings(): List<String> = buildList { while (next()) add(getString(1)) }
+
+    private fun ResultSet.candidates(): List<Candidate> = buildList {
+        while (next()) {
+            add(
+                Candidate(
+                    id = getString("id"),
+                    dest = getString("dest"),
+                    via = getString("via"),
+                    origin = getString("origin"),
+                    reached = getInt("reached"),
+                    reachedAt = getLong("reachedAt"),
+                    copies = getInt("copies"),
+                    already = getInt("already") != 0,
+                    shares = getInt("shares"),
                 )
             )
         }
@@ -403,6 +740,10 @@ class SqliteStore(databaseFile: File) {
                     homeHub = getString("homeHub"),
                     clubSigned = getInt("clubSigned") != 0,
                     addedAt = getLong("addedAt"),
+                    confirmed = getInt("confirmed") != 0,
+                    isHub = getInt("isHub") != 0,
+                    lastMet = getLong("lastMet"),
+                    homeHubAt = getLong("homeHubAt"),
                 )
             )
         }

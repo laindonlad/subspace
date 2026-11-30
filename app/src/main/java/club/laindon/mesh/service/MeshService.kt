@@ -20,6 +20,7 @@ import club.laindon.mesh.core.Prefs
 import club.laindon.mesh.hub.HubWebServer
 import club.laindon.mesh.hub.LocalHotspot
 import club.laindon.mesh.sync.SyncEngine
+import club.laindon.mesh.transport.BleGattTransport
 import club.laindon.mesh.transport.BluetoothSppTransport
 import club.laindon.mesh.transport.MultiTransport
 import club.laindon.mesh.transport.NearbyTransport
@@ -97,12 +98,15 @@ class MeshService : Service() {
         val hub = prefs.isHub
         val name = prefs.displayName.ifBlank { mailbox.me.shortCode }
 
-        // Nearby finds other phones. The RFCOMM server socket is how a PC or N100 hub reaches
-        // this one, since Nearby Connections does not exist off Android. One sync engine drives
-        // both: MultiTransport keeps the peer ids apart.
+        // Nearby finds other phones. Nearby does not exist off Android, so a PC hub finds this
+        // phone by its BLE advert, or calls the RFCOMM socket if the two happen to be paired. One
+        // sync engine drives all three: MultiTransport keeps the peer ids apart.
         val radios = buildList<Transport> {
             add(NearbyTransport(this@MeshService))
-            if (prefs.bluetoothLink) add(BluetoothSppTransport(this@MeshService))
+            if (prefs.bluetoothLink) {
+                add(BleGattTransport(this@MeshService))
+                add(BluetoothSppTransport(this@MeshService))
+            }
         }
         val combined = if (radios.size == 1) radios.first() else MultiTransport(radios)
 
@@ -115,14 +119,17 @@ class MeshService : Service() {
 
         transport = combined
         engine = syncEngine
+        mailbox.onQueued = { combined.wake() }
+        val alerter = Alerter(this, scope)
+        mailbox.onReceived = { alerter.received(it) }
 
         combined.start(Transport.advertiseName(hub, mailbox.me.shortCode, name), syncEngine)
         MeshState.setRunning(true)
         MeshState.event(if (hub) "Hub mode running" else "Personal mode running")
 
         scope.launch {
-            // Make sure our own key announcement exists, so anyone who meets us can write back.
-            runCatching { mailbox.publishKeyReg() }
+            // Make sure our own announcements exist, so anyone who meets us can write back.
+            runCatching { mailbox.announce() }
                 .onFailure { MeshLog.w(TAG, "keyreg failed", it) }
         }
 
@@ -153,6 +160,8 @@ class MeshService : Service() {
 
     override fun onDestroy() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) hotspot?.stop()
+        mailbox.onQueued = {}
+        mailbox.onReceived = {}
         transport?.stop()
         web?.stop()
         scope.cancel()

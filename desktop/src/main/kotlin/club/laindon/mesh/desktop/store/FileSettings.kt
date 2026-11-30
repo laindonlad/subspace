@@ -1,5 +1,6 @@
 package club.laindon.mesh.desktop.store
 
+import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.core.Settings
 import club.laindon.mesh.crypto.SecretStore
 import java.io.File
@@ -78,6 +79,11 @@ open class PropertyFile(private val file: File, private val comment: String) {
  */
 class FileSettings(file: File) : PropertyFile(file, "Subspace node settings"), Settings {
 
+    init {
+        // A hub used to be able to say where it stood.
+        if (values.remove("hub.place") != null) save()
+    }
+
     /**
      * A PC node is almost always a hub — that is the entire reason to run one — so unlike the
      * phone this defaults to true.
@@ -103,9 +109,34 @@ class FileSettings(file: File) : PropertyFile(file, "Subspace node settings"), S
         get() = int(K_EXPIRY, 30)
         set(v) = set(K_EXPIRY, v.toString())
 
+    override var copies: Int
+        get() = int(K_COPIES, Mailbox.SHARES)
+        set(v) = set(K_COPIES, v.toString())
+
+    override var homeHub: String
+        get() = string(K_HOME_HUB, "")
+        set(v) = set(K_HOME_HUB, v)
+
+    override var homeHubAt: Long
+        get() = long(K_HOME_HUB_AT, 0L)
+        set(v) = set(K_HOME_HUB_AT, v.toString())
+
+    override var blockedAt: Long
+        get() = long(K_BLOCKED_AT, 0L)
+        set(v) = set(K_BLOCKED_AT, v.toString())
+
+    override var rooms: String
+        get() = string(K_ROOMS, "")
+        set(v) = set(K_ROOMS, v)
+
     // ---- desktop only ---------------------------------------------------
 
-    /** Dial paired phones over Bluetooth RFCOMM. The reason this node exists. */
+    /** Find and call phones over Bluetooth Low Energy, with no pairing. The reason this node exists. */
+    var ble: Boolean
+        get() = boolean(K_BLE, true)
+        set(v) = set(K_BLE, v.toString())
+
+    /** Also dial phones paired in Windows, over Bluetooth RFCOMM. */
     var bluetooth: Boolean
         get() = boolean(K_BT, true)
         set(v) = set(K_BT, v.toString())
@@ -146,6 +177,12 @@ class FileSettings(file: File) : PropertyFile(file, "Subspace node settings"), S
         const val K_SERVICE = "autostart"
         const val K_CAP = "courier.cap.bytes"
         const val K_EXPIRY = "expiry.days"
+        const val K_COPIES = "copies"
+        const val K_HOME_HUB = "home.hub"
+        const val K_HOME_HUB_AT = "home.hub.at"
+        const val K_BLOCKED_AT = "blocked.at"
+        const val K_ROOMS = "rooms"
+        const val K_BLE = "bluetooth.le"
         const val K_BT = "bluetooth"
         const val K_BT_FILTER = "bluetooth.phones.only"
         const val K_WEB_PORT = "web.port"
