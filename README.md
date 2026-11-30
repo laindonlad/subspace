@@ -9,6 +9,30 @@ that shares the same mesh code and makes a sturdier permanent hub than a phone d
 This is a **test build**, meant for the 4–6 phone trial in the hand-off doc. It is not ready to
 hand to residents — see [What is not done yet](#what-is-not-done-yet).
 
+## Downloads
+
+| For | File | What you need |
+| --- | --- | --- |
+| **Android phone** | [**subspace-android.apk**](downloads/subspace-android.apk?raw=true) | Android 7 or newer, with Google Play services |
+| **Windows PC** | [**subspace-windows.zip**](downloads/subspace-windows.zip?raw=true) | 64-bit Windows 10 version 2004 or newer, and Java 17 or newer |
+
+- **Phone:** open the APK on the phone and allow the install when Android asks. Then follow
+  [First run on a test phone](#first-run-on-a-test-phone).
+- **PC:** unzip it and double-click `subspacein\subspace.bat`. Then follow
+  [Setting up the PC hub](#setting-up-the-pc-hub).
+
+These are test builds. The APK is signed with the debug key of the PC that built it, so one built on
+another PC will not install over it, and uninstalling first deletes that phone's keys and messages.
+
+In a copy of the code, the same files are in [downloads/](downloads/). They do not update
+themselves; after changing the code, rebuild and copy them across (JDK 21, PowerShell):
+
+```powershell
+./gradlew :app:assembleDebug :desktop:distZip
+Copy-Item app/build/outputs/apk/debug/app-debug.apk downloads/subspace-android.apk
+Copy-Item desktop/build/distributions/subspace.zip downloads/subspace-windows.zip
+```
+
 ## What it does
 
 - **Two modes, one app.** Personal mode on a phone in a pocket; hub mode on an old phone on a

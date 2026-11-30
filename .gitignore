@@ -13,3 +13,4 @@ captures/
 .kotlin/
 .vscode/
 bin/
+!downloads/*.apk
