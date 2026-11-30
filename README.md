@@ -28,11 +28,11 @@ hand to residents — see [What is not done yet](#what-is-not-done-yet).
 
 ## Build it
 
-You need **Android Studio** (Ladybug or newer) with its bundled JDK 17. The Java 8 that is
-probably already on your `PATH` will not build this.
+You need **Android Studio** (Ladybug or newer), or a JDK 17 or 21 plus the Android SDK. Set
+`JAVA_HOME` if the Java on your `PATH` is another version: 8 is too old and 23+ is too new.
 
-1. Open the `subspace` folder in Android Studio and let it sync. On first sync it will offer to
-   create the Gradle wrapper — accept, or run `gradle wrapper` once if you have Gradle installed.
+1. Open the `subspace` folder in Android Studio and let it sync. The Gradle wrapper is
+   included.
 2. **Run** on a connected phone, or build a sideloadable APK:
 
 ```powershell
@@ -56,7 +56,7 @@ adb logcat -s NearbyTransport:V SyncEngine:V Mailbox:V MeshService:V
 ### The PC node
 
 The same mesh runs on a Windows PC, which makes a better permanent hub than a phone does. It
-needs no Android SDK — only a JDK 17 — so it builds on its own:
+needs no Android SDK — only a JDK 17 or 21 — so it builds on its own:
 
 ```powershell
 ./gradlew :desktop:installDist
@@ -247,9 +247,8 @@ lets two phones that have never met exchange mail at all.
 - **No tests.** The crypto, the `ingest` decision table and the stream framing are the obvious
   first candidates — and the framing especially, now that two separately written implementations
   have to agree on it.
-- **None of this has been compiled.** The machine it was written on has no Android SDK, no
-  Gradle and no JDK 17. Expect to spend the first session fixing whatever the compiler finds,
-  the desktop module included.
+- **Not field-tested.** All three modules compile and lint passes, but no message has yet been
+  carried between real devices.
 - **The PC node is Windows only.** `WinBluetooth.kt` calls Winsock and `bthprops.cpl` directly,
   and it is the single file that would need replacing to run the node on Linux — BlueZ over
   D-Bus, which is a pleasanter API than this one. Everything else in `:desktop` is portable, so

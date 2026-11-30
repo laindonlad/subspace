@@ -212,7 +212,7 @@ class Commands(private val node: DesktopNode) {
             pad((i + 1).toString() + ".", 4) +
                 pad(stamp.format(Date(r.created)), 14) +
                 pad("to " + nameOf(r.to), 22) +
-                (if (r.deliveredAt != null) "delivered " + stamp.format(Date(r.deliveredAt)) else "waiting")
+                (r.deliveredAt?.let { "delivered " + stamp.format(Date(it)) } ?: "waiting")
         }.joinToString("\n")
     }
 

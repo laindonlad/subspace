@@ -69,28 +69,30 @@ object Wire {
      * Parse a record off the wire. Returns null for anything malformed or over-sized; the
      * signature is checked separately by the mailbox, which has the sender's public key.
      */
-    fun recordFromJson(o: JSONObject): MeshRecord? = try {
-        val body = CryptoBox.unb64(o.getString("body"))
-        val id = o.getString("id")
-        if (body.size > MAX_BODY_BYTES) return null
-        if (id.length != 32 || !id.all { it in "0123456789abcdef" }) return null
+    fun recordFromJson(o: JSONObject): MeshRecord? {
+        return try {
+            val body = CryptoBox.unb64(o.getString("body"))
+            val id = o.getString("id")
+            if (body.size > MAX_BODY_BYTES) return null
+            if (id.length != 32 || !id.all { it in "0123456789abcdef" }) return null
 
-        MeshRecord(
-            id = id,
-            to = o.getString("to"),
-            from = o.getString("from"),
-            created = o.getLong("created"),
-            expires = o.getLong("expires"),
-            kind = o.getString("kind"),
-            body = body,
-            sig = CryptoBox.unb64(o.getString("sig")),
-            origin = MeshRecord.ORIGIN_PEER,
-            // A receipt's body *is* the id it acknowledges, and the body is signed.
-            ref = if (o.getString("kind") == MeshRecord.KIND_RECEIPT) String(body, Charsets.UTF_8)
-                  else null,
-        )
-    } catch (e: Exception) {
-        null
+            MeshRecord(
+                id = id,
+                to = o.getString("to"),
+                from = o.getString("from"),
+                created = o.getLong("created"),
+                expires = o.getLong("expires"),
+                kind = o.getString("kind"),
+                body = body,
+                sig = CryptoBox.unb64(o.getString("sig")),
+                origin = MeshRecord.ORIGIN_PEER,
+                // A receipt's body *is* the id it acknowledges, and the body is signed.
+                ref = if (o.getString("kind") == MeshRecord.KIND_RECEIPT) String(body, Charsets.UTF_8)
+                      else null,
+            )
+        } catch (e: Exception) {
+            null
+        }
     }
 
     // ---- frames ---------------------------------------------------------

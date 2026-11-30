@@ -17,13 +17,13 @@ Two documents hold the context the code cannot:
 - `README.md` — build and install steps, the field-test procedure, and the honest list of what is
   not implemented yet.
 
-Status: a **test build** for a 4–6 phone trial, plus a PC node for the club hub. None of it has
-ever been compiled — the machine it was written on has no Android SDK, no Gradle and no JDK 17.
-There are no tests.
+Status: a **test build** for a 4–6 phone trial, plus a PC node for the club hub. All
+three modules compile and lint passes, but nothing has been field-tested. There are no tests.
 
 ## Commands
 
-Requires Android Studio's bundled JDK 17. A system Java 8 will not build this.
+Requires JDK 17 or 21 (`JAVA_HOME` if the one on `PATH` differs). Java 8 is too old, and Gradle 8.9
+does not run on Java newer than 22.
 
 ```powershell
 ./gradlew assembleDebug          # APK at app/build/outputs/apk/debug/app-debug.apk
@@ -34,18 +34,18 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 # the single most useful thing during a field test
 adb logcat -s NearbyTransport:V SyncEngine:V Mailbox:V MeshService:V
 
-# the PC node. :core and :desktop need only a JDK 17, no Android SDK, so this is also the
+# the PC node. :core and :desktop need only a JDK 17 or 21, no Android SDK, so this is also the
 # fastest way to find out whether a change to the shared mesh compiles at all.
 ./gradlew :desktop:run
 ./gradlew :desktop:installDist   # desktop/build/install/subspace/bin/subspace.bat
 ./gradlew :core:compileKotlin
 ```
 
-`gradle-wrapper.jar` is not committed (a binary could not be authored). Android Studio regenerates
-it on first sync, or run `gradle wrapper` once.
+The Gradle wrapper is committed. `local.properties` (the SDK path) is not.
 
 Versions are pinned in the root `build.gradle.kts`: AGP 8.6.1, Gradle 8.9, Kotlin 2.0.20,
-KSP 2.0.20-1.0.25, compileSdk 35, minSdk 24.
+KSP 2.0.20-1.0.25, compileSdk 35, minSdk 24. Core library desugaring is on in `:app` because `:core`
+uses `java.util.Base64`, which Android only has from API 26.
 
 ## Architecture
 

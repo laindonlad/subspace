@@ -25,6 +25,7 @@ import club.laindon.mesh.transport.MultiTransport
 import club.laindon.mesh.transport.NearbyTransport
 import club.laindon.mesh.transport.Transport
 import club.laindon.mesh.ui.MainActivity
+import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,7 +73,7 @@ class MeshService : Service() {
                 startInForeground(MeshState.status.value)
                 if (transport == null) startMesh()
                 val controller = hotspotController()
-                if (controller == null) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || controller == null) {
                     MeshState.event("This phone is too old for an app-controlled hotspot (needs Android 8)")
                 } else {
                     controller.start { MeshState.event(it) }
@@ -81,7 +82,7 @@ class MeshService : Service() {
             }
 
             ACTION_HOTSPOT_STOP -> {
-                hotspot?.stop()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) hotspot?.stop()
                 return START_STICKY
             }
         }
@@ -151,7 +152,7 @@ class MeshService : Service() {
     }
 
     override fun onDestroy() {
-        hotspot?.stop()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) hotspot?.stop()
         transport?.stop()
         web?.stop()
         scope.cancel()

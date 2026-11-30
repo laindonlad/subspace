@@ -185,8 +185,7 @@ object CryptoBox {
         for (c in s) when (c) {
             '+' -> cleaned.append('-')
             '/' -> cleaned.append('_')
-            '=', '
-', '', ' ', '	' -> Unit
+            '=', '\n', '\r', ' ', '\t' -> Unit
             else -> cleaned.append(c)
         }
         return URL_DECODER.decode(cleaned.toString())
