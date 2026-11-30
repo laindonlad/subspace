@@ -10,16 +10,18 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import club.laindon.mesh.AndroidMesh
 import club.laindon.mesh.R
 import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.core.Prefs
 import club.laindon.mesh.hub.HubWebServer
 import club.laindon.mesh.hub.LocalHotspot
 import club.laindon.mesh.sync.SyncEngine
+import club.laindon.mesh.transport.BluetoothSppTransport
+import club.laindon.mesh.transport.MultiTransport
 import club.laindon.mesh.transport.NearbyTransport
 import club.laindon.mesh.transport.Transport
 import club.laindon.mesh.ui.MainActivity
@@ -54,7 +56,7 @@ class MeshService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
-        mailbox = Mailbox(this)
+        mailbox = AndroidMesh.mailbox(this)
         createChannel()
     }
 
@@ -94,25 +96,33 @@ class MeshService : Service() {
         val hub = prefs.isHub
         val name = prefs.displayName.ifBlank { mailbox.me.shortCode }
 
-        val nearby = NearbyTransport(this)
-        val syncEngine = SyncEngine(mailbox, nearby, scope) { message ->
+        // Nearby finds other phones. The RFCOMM server socket is how a PC or N100 hub reaches
+        // this one, since Nearby Connections does not exist off Android. One sync engine drives
+        // both: MultiTransport keeps the peer ids apart.
+        val radios = buildList<Transport> {
+            add(NearbyTransport(this@MeshService))
+            if (prefs.bluetoothLink) add(BluetoothSppTransport(this@MeshService))
+        }
+        val combined = if (radios.size == 1) radios.first() else MultiTransport(radios)
+
+        val syncEngine = SyncEngine(mailbox, combined, scope) { message ->
             MeshState.event(message)
             MeshState.setPeers(engine?.connectedPeers ?: 0)
             updateNotification(message)
         }
         syncEngine.iAmHub = hub
 
-        transport = nearby
+        transport = combined
         engine = syncEngine
 
-        nearby.start(Transport.advertiseName(hub, mailbox.me.shortCode, name), syncEngine)
+        combined.start(Transport.advertiseName(hub, mailbox.me.shortCode, name), syncEngine)
         MeshState.setRunning(true)
         MeshState.event(if (hub) "Hub mode running" else "Personal mode running")
 
         scope.launch {
             // Make sure our own key announcement exists, so anyone who meets us can write back.
             runCatching { mailbox.publishKeyReg() }
-                .onFailure { Log.w(TAG, "keyreg failed", it) }
+                .onFailure { MeshLog.w(TAG, "keyreg failed", it) }
         }
 
         if (hub) {
@@ -120,7 +130,7 @@ class MeshService : Service() {
                 web = HubWebServer(mailbox).also { it.start() }
                 MeshState.event("Noticeboard page on port " + HubWebServer.PORT)
             }.onFailure {
-                Log.w(TAG, "web server failed to start", it)
+                MeshLog.w(TAG, "web server failed to start", it)
                 MeshState.event("Noticeboard page could not start: " + it.message)
             }
         }
@@ -128,7 +138,7 @@ class MeshService : Service() {
         scope.launch {
             while (isActive) {
                 delay(SWEEP_INTERVAL_MS)
-                runCatching { mailbox.sweep() }.onFailure { Log.w(TAG, "sweep failed", it) }
+                runCatching { mailbox.sweep() }.onFailure { MeshLog.w(TAG, "sweep failed", it) }
                 MeshState.setPeers(engine?.connectedPeers ?: 0)
             }
         }

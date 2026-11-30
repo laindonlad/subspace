@@ -45,6 +45,16 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
             prefs.isHub = value
         }
 
+    /**
+     * Whether this phone answers a PC hub over Bluetooth. Nearby Connections cannot see a PC at
+     * all, so without this a Windows or N100 hub is invisible to this handset.
+     */
+    var bluetoothLink: Boolean
+        get() = prefs.bluetoothLink
+        set(value) {
+            prefs.bluetoothLink = value
+        }
+
     var displayName: String
         get() = prefs.displayName
         set(value) {

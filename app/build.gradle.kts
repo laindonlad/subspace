@@ -49,6 +49,9 @@ android {
 }
 
 dependencies {
+    // The mesh itself. Everything in here is the Android shell around it.
+    implementation(project(":core"))
+
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
@@ -66,19 +69,19 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
+    // Room. The entities themselves live in :core, annotated there; the processor reads them
+    // off that module's class files.
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
 
-    // Offline transport: Bluetooth / BLE / Wi-Fi, no internet needed.
+    // Phone-to-phone transport: Bluetooth / BLE / Wi-Fi, no internet needed. Android only, which
+    // is why :core also has an RFCOMM transport for reaching a PC hub.
     implementation("com.google.android.gms:play-services-nearby:19.3.0")
-
-    // Ed25519 signatures + X25519/ChaCha20-Poly1305 sealed boxes (pure Java, no JNI).
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
-
-    // Hub mode: tiny HTTP server for the Wi-Fi noticeboard page.
-    implementation("org.nanohttpd:nanohttpd:2.3.1")
 
     // Mailbox code as a QR image.
     implementation("com.google.zxing:core:3.5.3")
+
+    // BouncyCastle (crypto) and NanoHTTPD (the noticeboard page) arrive through :core, which
+    // exposes them as `api` because both platforms need the same ones.
 }

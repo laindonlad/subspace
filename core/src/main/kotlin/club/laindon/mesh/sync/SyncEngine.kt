@@ -1,11 +1,11 @@
 package club.laindon.mesh.sync
 
-import android.util.Log
 import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.crypto.CryptoBox
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.proto.Wire
 import club.laindon.mesh.transport.Transport
+import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -95,7 +95,7 @@ class SyncEngine(
                 try {
                     handle(session, json)
                 } catch (e: Exception) {
-                    Log.w(TAG, "frame from " + peerId + " failed", e)
+                    MeshLog.w(TAG, "frame from " + peerId + " failed", e)
                 }
             }
         }
@@ -199,7 +199,7 @@ class SyncEngine(
         when (mailbox.ingest(record)) {
             Mailbox.Ingest.NEW -> s.accepted++
             Mailbox.Ingest.DUPLICATE -> Unit
-            Mailbox.Ingest.REJECTED -> Log.d(TAG, "rejected record " + record.id)
+            Mailbox.Ingest.REJECTED -> MeshLog.d(TAG, "rejected record " + record.id)
         }
     }
 

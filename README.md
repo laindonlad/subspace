@@ -1,9 +1,10 @@
 # Subspace — grid-down mesh messaging for Laindon Club
 
-Android v1 of the communications layer described in
+The communications layer described in
 [Grid-Down Mesh Messaging — Hand-off.md](Grid-Down%20Mesh%20Messaging%20—%20Hand-off.md).
 Ordinary phones, no extra hardware, no internet, no mains power assumed. Messages hop between
-phones and wait in mailboxes until the owner collects them.
+phones and wait in mailboxes until the owner collects them. An Android app, plus a Windows node
+that shares the same mesh code and makes a sturdier permanent hub than a phone does.
 
 This is a **test build**, meant for the 4–6 phone trial in the hand-off doc. It is not ready to
 hand to residents — see [What is not done yet](#what-is-not-done-yet).
@@ -52,6 +53,27 @@ Watch what the mesh is doing with:
 adb logcat -s NearbyTransport:V SyncEngine:V Mailbox:V MeshService:V
 ```
 
+### The PC node
+
+The same mesh runs on a Windows PC, which makes a better permanent hub than a phone does. It
+needs no Android SDK — only a JDK 17 — so it builds on its own:
+
+```powershell
+./gradlew :desktop:installDist
+./desktop/build/install/subspace/bin/subspace.bat
+
+# or straight from Gradle, which is easier while you are changing things
+./gradlew :desktop:run
+```
+
+It opens a window if there is a display and drops to a console REPL if there is not; `--console`
+and `--window` force either. `--paired` lists the Bluetooth devices Windows is paired with and
+exits, which is the first thing to run when a phone is not being called.
+
+Settings, keys and records live in `%LOCALAPPDATA%\Subspace` (`--data <dir>` to move them).
+`settings.properties` is plain text — edit it with the node stopped. The log is `subspace.log`
+in the same folder, which is the desktop equivalent of the `adb logcat` line above.
+
 ## First run on a test phone
 
 1. **Accept the permissions prompt.** Bluetooth scan/advertise/connect on Android 12+, nearby
@@ -84,6 +106,26 @@ The hotspot only exists while the service holds the reservation; if the service 
 network drops. A normal tethering hotspot with a fixed name has to be configured by hand on the
 phone and is the better choice for a hub that will sit in one place for weeks.
 
+## Setting up the PC hub
+
+1. **Pair each phone with the PC**, once, in Windows Settings → Bluetooth & devices → Add device.
+   Do it at the club at the same time as registering keys in person; it is the only manual step
+   and it does not need repeating.
+2. On each phone: **Me tab → Answer a PC hub → on**, then restart the mesh. Without this the
+   phone is not listening and the PC has nothing to call.
+3. On the PC, run the node. `hub = true` is the default, so it takes everything from every peer
+   and serves the noticeboard on <http://localhost:8080>.
+4. Check the **Bluetooth** tab (or type `bluetooth`). Every paired device is listed with what
+   happened when it was last called. `linked` or `finished` is right; `service not found (10108)`
+   means that phone is paired but is not listening, which is step 2.
+
+If a phone never appears in that list at all, run `subspace --paired`. If it is missing there,
+Windows does not think it is paired. If it is listed as `[not a phone or computer]`, set
+`bluetooth.phones.only = false` in `settings.properties` and restart.
+
+Antenna placement matters more than anything else here. A USB class-1 adapter on a short
+extension, standing clear of the metal case and up high, is worth far more than any setting.
+
 ## Running the first test plan
 
 The **Me** tab's activity log is the thing to watch — every connection, handshake rejection,
@@ -107,18 +149,70 @@ seconds** after a sync so the radio goes quiet.
 
 ## How it is put together
 
+Three Gradle modules. The mesh is in `:core`, which is plain Kotlin/JVM and imports nothing from
+Android, so the phone and the PC run **the same** mailbox, sync exchange and wire format rather
+than two implementations that have to be kept in agreement.
+
 ```
-transport/   Transport interface + Nearby Connections (P2P_CLUSTER). The only part that
-             knows about radios. Raw BLE, Coded PHY or a LoRa bridge slot in here.
-proto/       Wire format: canonical signing bytes, records, and the hello/have/rec/done frames.
-crypto/      Ed25519 signing, X25519 sealed boxes, mailbox IDs and short codes.
-data/        Room: the append-only records table and known contacts.
-core/        Mailbox — compose, ingest, receipts, expiry, courier cap. Knows nothing about radios.
-sync/        The sync exchange, driven off whatever transport is connected.
-service/     Foreground service, boot restart, and the state the UI watches.
-hub/         The hub's web page and its local-only Wi-Fi hotspot.
-ui/          Compose screens: inbox, write, board, me.
+:core      the mesh, shared by both platforms
+  transport/   Transport interface. The only part that knows about radios, and the seam that
+               lets raw BLE, Coded PHY or a LoRa bridge slot in later. Also the stream
+               transports: framing, the name exchange, TCP, and the many-radios fan-out.
+  proto/       Wire format: canonical signing bytes, records, hello/have/rec/done frames.
+  crypto/      Ed25519 signing, X25519 sealed boxes, mailbox IDs and short codes.
+  data/        The record and contact models, and the store interfaces behind them.
+  core/        Mailbox — compose, ingest, receipts, expiry, courier cap. No radios here.
+  sync/        The sync exchange, driven off whatever transport is connected.
+  hub/         The noticeboard web page. Both platforms serve the same one.
+
+:app       Android
+  transport/   Nearby Connections (P2P_CLUSTER), and Bluetooth RFCOMM so a PC can reach us.
+  data/        Room: the append-only records table and known contacts.
+  service/     Foreground service, boot restart, and the state the UI watches.
+  hub/         The local-only Wi-Fi hotspot.
+  ui/          Compose screens: inbox, write, board, me.
+
+:desktop   Windows
+  bt/          Windows Bluetooth over JNA: the paired-device list and RFCOMM sockets.
+  store/       SQLite over JDBC, and settings and keys in properties files.
+  (top level)  NodeWindow and Console — a Swing window, or a REPL on a headless box, both
+               driving the same Commands.
 ```
+
+### Why a PC can join at all
+
+Nearby Connections is Google Play services and has no PC implementation, so a PC is simply
+invisible through it. The two platforms therefore share a second transport, **Bluetooth Classic
+RFCOMM**, and the roles are asymmetric on purpose:
+
+- the **phone listens** on a server socket with an SDP service record, and never scans or dials.
+  Listening needs only `BLUETOOTH_CONNECT` — no `BLUETOOTH_SCAN`, no location — and an idle
+  server socket costs almost nothing.
+- the **PC dials** each paired device in turn. Windows resolves the service UUID to an RFCOMM
+  channel over SDP by itself, which is why the Android side can use the stable public
+  `listenUsingInsecureRfcommWithServiceRecord` API.
+
+So the end that does the work is the end on mains power, and there is no tiebreak needed for who
+calls whom. Each phone must be paired to the hub PC once in Windows Bluetooth settings — a
+one-off at the club, on the same visit as registering the key in person.
+
+There is also a **TCP transport** in `:core`, off by default. It is not for the internet; it is
+there so a phone and the PC can sync over a hotspot in seconds on hardware that cannot lie about
+range. Bring that up first when something is not working, and you know whether the problem is the
+shared core or the radio.
+
+### Is a PC really a better node?
+
+Mostly, but not for the reason it first appears. Built-in PC Bluetooth is usually the same
+class-2 ~4 dBm radio as a phone's. The real gains are:
+
+- a **USB adapter with an external antenna** (class 1, up to +20 dBm), put up high with clear
+  air around it — that is where range actually comes from;
+- nothing kills a desktop process, so the "Brands kill background services" problem disappears;
+- no battery to swell at 100% charge, and room for a far bigger courier store.
+
+The cost is watts: an N100 mini PC draws 6–10 W against a phone's 1–2, and a desktop tower far
+more. Size the battery bank for it, or keep a hub phone as the low-power fallback.
 
 Two choices were made here that the hand-off doc left open:
 
@@ -150,6 +244,20 @@ lets two phones that have never met exchange mail at all.
 - **No assisted mailboxes.** The web page can show that post is waiting, but staff cannot read or
   print it for someone without a smartphone.
 - **No home hub.** Mail goes to whoever will take it; nothing yet routes towards a particular hub.
-- **No tests.** The crypto and the ingest rules are the obvious first candidates.
+- **No tests.** The crypto, the `ingest` decision table and the stream framing are the obvious
+  first candidates — and the framing especially, now that two separately written implementations
+  have to agree on it.
+- **None of this has been compiled.** The machine it was written on has no Android SDK, no
+  Gradle and no JDK 17. Expect to spend the first session fixing whatever the compiler finds,
+  the desktop module included.
+- **The PC node is Windows only.** `WinBluetooth.kt` calls Winsock and `bthprops.cpl` directly,
+  and it is the single file that would need replacing to run the node on Linux — BlueZ over
+  D-Bus, which is a pleasanter API than this one. Everything else in `:desktop` is portable, so
+  moving the node onto a Linux N100 is one file, not a rewrite.
+- **Two PC nodes cannot meet over Bluetooth.** The PC only dials and the phone only listens, so
+  PC-to-PC needs the TCP transport (`tcp.port` on one, `tcp.dial` on the other).
+- **The desktop store is a hand translation of the Room schema.** `SqliteStore.kt` and
+  `MeshDao.kt` have to be changed together. A mismatch cannot corrupt a signature, but it would
+  make one node hand a peer the wrong records.
 - **UK GDPR.** A directory, mailboxes and roll-call data are personal data. The DPIA question in
   the doc is still open and is not a code change.

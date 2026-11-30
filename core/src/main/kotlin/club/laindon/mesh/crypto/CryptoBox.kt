@@ -1,6 +1,5 @@
 package club.laindon.mesh.crypto
 
-import android.util.Base64
 import org.bouncycastle.crypto.agreement.X25519Agreement
 import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.generators.HKDFBytesGenerator
@@ -15,6 +14,7 @@ import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64 as JdkBase64
 
 /**
  * All the maths in one place, using BouncyCastle's lightweight API (no JCE provider, no JNI).
@@ -166,11 +166,34 @@ object CryptoBox {
     fun unhex(s: String): ByteArray =
         ByteArray(s.length / 2) { ((s[it * 2].digitToInt(16) shl 4) or s[it * 2 + 1].digitToInt(16)).toByte() }
 
-    fun b64(bytes: ByteArray): String =
-        Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.NO_PADDING or Base64.URL_SAFE)
+    /**
+     * URL-safe base64 with no padding and no line breaks — byte-for-byte what
+     * `android.util.Base64` produced with `NO_WRAP or NO_PADDING or URL_SAFE`, which it has to be:
+     * [club.laindon.mesh.proto.Wire.canonicalBytes] base64s the body before signing it, so a
+     * change here would invalidate every signature ever made.
+     */
+    fun b64(bytes: ByteArray): String = URL_ENCODER.encodeToString(bytes)
 
-    fun unb64(s: String): ByteArray =
-        Base64.decode(s, Base64.NO_WRAP or Base64.NO_PADDING or Base64.URL_SAFE)
+    /**
+     * Lenient on the way in, like Android's decoder was: a contact code may have been typed,
+     * pasted or round-tripped through something that used the standard `+/` alphabet, and padding
+     * may or may not have survived. Anything genuinely malformed throws, and every caller that
+     * handles untrusted input already wraps this in a try.
+     */
+    fun unb64(s: String): ByteArray {
+        val cleaned = StringBuilder(s.length)
+        for (c in s) when (c) {
+            '+' -> cleaned.append('-')
+            '/' -> cleaned.append('_')
+            '=', '
+', '', ' ', '	' -> Unit
+            else -> cleaned.append(c)
+        }
+        return URL_DECODER.decode(cleaned.toString())
+    }
+
+    private val URL_ENCODER = JdkBase64.getUrlEncoder().withoutPadding()
+    private val URL_DECODER = JdkBase64.getUrlDecoder()
 
     /** Constant-time compare, for anything derived from a secret. */
     fun constantTimeEquals(a: ByteArray, b: ByteArray): Boolean {

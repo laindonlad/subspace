@@ -325,6 +325,7 @@ fun MeScreen(
 
     var name by remember { mutableStateOf(vm.displayName) }
     var hub by remember { mutableStateOf(vm.isHub) }
+    var btLink by remember { mutableStateOf(vm.bluetoothLink) }
 
     val code = remember(name) { vm.contactCode() }
     val qr = remember(code) { Qr.bitmap(code, 560) }
@@ -408,6 +409,42 @@ fun MeScreen(
                 Text(
                     "Battery safety: cap charging at 80% or use a timer plug. A phone held at 100% " +
                         "for weeks can swell.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Answer a PC hub", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Lets a PC or mini-PC hub reach this phone over Bluetooth. Phone-to-phone " +
+                            "does not need it — a PC cannot be seen any other way.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = btLink,
+                    onCheckedChange = {
+                        btLink = it
+                        vm.bluetoothLink = it
+                    },
+                )
+            }
+            if (btLink) {
+                Text(
+                    "Pair this phone with the hub PC once, in Bluetooth settings. The PC does the " +
+                        "calling; this phone only waits, so it costs very little battery. " +
+                        "Restart the mesh below for the change to take effect.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 8.dp),

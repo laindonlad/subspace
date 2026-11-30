@@ -2,8 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Nearby Connections needs Bluetooth, BLE and Wi-Fi. No INTERNET permission: the
-         app never talks to a network, which is also the point of the project. -->
+    <!-- Nearby Connections needs Bluetooth, BLE and Wi-Fi. None of it touches the internet. -->
+
+    <!-- INTERNET is needed to *open a socket at all* on Android, not to reach the internet.
+         Hub mode binds one for the noticeboard page, and the optional TCP link to a PC hub binds
+         another. Without this, NanoHTTPD fails with "Permission denied" and hub mode has no web
+         page. The app still has no code that resolves a public name or calls out of the building:
+         it only ever listens on, or dials, an address on the local network. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Android 12+ runtime Bluetooth permissions -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"

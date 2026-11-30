@@ -1,13 +1,13 @@
 package club.laindon.mesh.core
 
-import android.content.Context
-import android.util.Log
 import club.laindon.mesh.crypto.CryptoBox
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
-import club.laindon.mesh.data.MeshDb
+import club.laindon.mesh.data.ContactStore
 import club.laindon.mesh.data.MeshRecord
+import club.laindon.mesh.data.RecordStore
 import club.laindon.mesh.proto.Wire
+import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.flow.Flow
 import java.util.concurrent.TimeUnit
 
@@ -15,15 +15,18 @@ import java.util.concurrent.TimeUnit
  * Everything that happens to a record on this device: creating it, taking one in from a peer,
  * acknowledging it, and letting it expire. The transport knows nothing about any of this, and
  * this class knows nothing about Bluetooth. That seam is what lets LoRa slot in later.
+ *
+ * Nothing in here is Android-specific, which is the point: a Windows mini PC running the desktop
+ * node gets exactly this mailbox, exactly these `ingest` rules and exactly these caps. The store,
+ * the settings and the keys arrive as constructor arguments so each platform can back them its
+ * own way.
  */
-class Mailbox(context: Context) {
-
-    private val app = context.applicationContext
-    private val db = MeshDb.of(app)
-    private val records = db.records()
-    private val contacts = db.contacts()
-    private val prefs = Prefs(app)
-    val me: Identity = Identity.of(app)
+class Mailbox(
+    private val records: RecordStore,
+    private val contacts: ContactStore,
+    private val prefs: Settings,
+    val me: Identity,
+) {
 
     val mailboxId: String get() = me.mailboxId
 
@@ -41,6 +44,13 @@ class Mailbox(context: Context) {
     suspend fun noticesNow(): List<MeshRecord> = records.noticesNow(System.currentTimeMillis())
 
     suspend fun markRead(id: String) = records.markRead(id, System.currentTimeMillis())
+
+    /** Roughly what the store is holding, against [courierCapBytes]. For a hub's status line. */
+    suspend fun storedBytes(): Long = records.totalBytes()
+
+    val courierCapBytes: Long get() = prefs.courierCapBytes
+
+    val isHub: Boolean get() = prefs.isHub
 
     // ---- writing --------------------------------------------------------
 
@@ -124,7 +134,7 @@ class Mailbox(context: Context) {
 
         // Holding the key and seeing a bad signature means forgery: drop it.
         if (sender != null && !verified) {
-            Log.w(TAG, "bad signature on " + incoming.id + " from " + incoming.from)
+            MeshLog.w(TAG, "bad signature on " + incoming.id + " from " + incoming.from)
             return Ingest.REJECTED
         }
 
@@ -195,7 +205,7 @@ class Mailbox(context: Context) {
             }
         }
         if (pruned > 0 || dropped > 0) {
-            Log.i(TAG, "sweep: " + pruned + " expired, " + dropped + " courier dropped")
+            MeshLog.i(TAG, "sweep: " + pruned + " expired, " + dropped + " courier dropped")
         }
         return pruned + dropped
     }

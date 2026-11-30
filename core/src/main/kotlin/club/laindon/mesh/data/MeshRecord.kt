@@ -11,6 +11,12 @@ import androidx.room.PrimaryKey
  *
  * `to` and `from` are SQL keywords, so the columns are to_mb / from_mb. The wire format keeps
  * the short names (see Wire.kt).
+ *
+ * The Room annotations are here in the shared plain-JVM module on purpose. `room-common` is an
+ * annotations-only Java jar, pulled in `compileOnly`, and Room's processor in `:app` reads them
+ * straight off these class files — so the schema is declared once, next to the field comments
+ * that explain it. The desktop node ignores them entirely and writes the same columns by hand in
+ * `SqliteStore`; if you add a field here, add it there too.
  */
 @Entity(
     tableName = "records",

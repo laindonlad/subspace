@@ -1,16 +1,12 @@
 package club.laindon.mesh.crypto
 
-import android.content.Context
-import android.content.SharedPreferences
-
 /**
  * This device's mailbox identity: one Ed25519 keypair for signing and one X25519 keypair for
  * receiving sealed mail. Created on first run and never changes — the mailbox ID is derived
  * from both public keys, so rotating a key means a new mailbox.
  *
- * TODO before anything real goes through this: move the secret keys into the Android Keystore
- * or EncryptedSharedPreferences. Right now they sit in app-private storage, which keeps them
- * away from other apps but not from a rooted phone or an unlocked-bootloader dump.
+ * Where the keys are kept is the platform's business, behind [SecretStore]: see the TODO there,
+ * which still stands on both Android and the desktop node.
  */
 class Identity private constructor(
     val signSecret: ByteArray,
@@ -45,21 +41,15 @@ class Identity private constructor(
 
         private const val SHORT_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ" // Crockford base32
 
-        @Volatile
-        private var cached: Identity? = null
+        /** The name each platform's store should use for its own backing file. */
+        const val STORE_NAME = PREFS
 
-        fun of(context: Context): Identity = cached ?: synchronized(this) {
-            cached ?: load(prefs(context)).also { cached = it }
-        }
-
-        private fun prefs(context: Context): SharedPreferences =
-            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
-        private fun load(prefs: SharedPreferences): Identity {
-            val signSk = prefs.getString(K_SIGN_SK, null)
-            val signPk = prefs.getString(K_SIGN_PK, null)
-            val boxSk = prefs.getString(K_BOX_SK, null)
-            val boxPk = prefs.getString(K_BOX_PK, null)
+        /** Load this device's identity, generating one on first run. */
+        fun load(store: SecretStore): Identity {
+            val signSk = store.get(K_SIGN_SK)
+            val signPk = store.get(K_SIGN_PK)
+            val boxSk = store.get(K_BOX_SK)
+            val boxPk = store.get(K_BOX_PK)
 
             if (signSk != null && signPk != null && boxSk != null && boxPk != null) {
                 return Identity(
@@ -70,12 +60,14 @@ class Identity private constructor(
 
             val sign = CryptoBox.newSignKeys()
             val box = CryptoBox.newBoxKeys()
-            prefs.edit()
-                .putString(K_SIGN_SK, CryptoBox.b64(sign.secret))
-                .putString(K_SIGN_PK, CryptoBox.b64(sign.public))
-                .putString(K_BOX_SK, CryptoBox.b64(box.secret))
-                .putString(K_BOX_PK, CryptoBox.b64(box.public))
-                .apply()
+            store.putAll(
+                mapOf(
+                    K_SIGN_SK to CryptoBox.b64(sign.secret),
+                    K_SIGN_PK to CryptoBox.b64(sign.public),
+                    K_BOX_SK to CryptoBox.b64(box.secret),
+                    K_BOX_PK to CryptoBox.b64(box.public),
+                )
+            )
             return Identity(sign.secret, sign.public, box.secret, box.public)
         }
 
