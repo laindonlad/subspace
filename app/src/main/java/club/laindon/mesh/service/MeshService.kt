@@ -1,0 +1,237 @@
+package club.laindon.mesh.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import club.laindon.mesh.R
+import club.laindon.mesh.core.Mailbox
+import club.laindon.mesh.core.Prefs
+import club.laindon.mesh.hub.HubWebServer
+import club.laindon.mesh.hub.LocalHotspot
+import club.laindon.mesh.sync.SyncEngine
+import club.laindon.mesh.transport.NearbyTransport
+import club.laindon.mesh.transport.Transport
+import club.laindon.mesh.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.concurrent.TimeUnit
+
+/**
+ * The part of the app that keeps working with the screen off. Foreground service type
+ * `connectedDevice`, which is what Android 14+ requires for Bluetooth work in the background.
+ *
+ * In personal mode it is cheap: the radio is handled by Nearby, and all this service does is
+ * stay alive so Nearby keeps running and sweep the store now and then. In hub mode the same
+ * code runs on a phone left on a charger, plus the local web page for people without the app.
+ */
+class MeshService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private lateinit var prefs: Prefs
+    private lateinit var mailbox: Mailbox
+    private var transport: Transport? = null
+    private var engine: SyncEngine? = null
+    private var web: HubWebServer? = null
+    private var hotspot: LocalHotspot? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        mailbox = Mailbox(this)
+        createChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                prefs.serviceEnabled = false
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_HOTSPOT_START -> {
+                startInForeground(MeshState.status.value)
+                if (transport == null) startMesh()
+                val controller = hotspotController()
+                if (controller == null) {
+                    MeshState.event("This phone is too old for an app-controlled hotspot (needs Android 8)")
+                } else {
+                    controller.start { MeshState.event(it) }
+                }
+                return START_STICKY
+            }
+
+            ACTION_HOTSPOT_STOP -> {
+                hotspot?.stop()
+                return START_STICKY
+            }
+        }
+
+        startInForeground("Starting")
+        if (transport == null) startMesh()
+        // START_STICKY matters most on hub phones: if the system does kill us, come back.
+        return START_STICKY
+    }
+
+    private fun startMesh() {
+        val hub = prefs.isHub
+        val name = prefs.displayName.ifBlank { mailbox.me.shortCode }
+
+        val nearby = NearbyTransport(this)
+        val syncEngine = SyncEngine(mailbox, nearby, scope) { message ->
+            MeshState.event(message)
+            MeshState.setPeers(engine?.connectedPeers ?: 0)
+            updateNotification(message)
+        }
+        syncEngine.iAmHub = hub
+
+        transport = nearby
+        engine = syncEngine
+
+        nearby.start(Transport.advertiseName(hub, mailbox.me.shortCode, name), syncEngine)
+        MeshState.setRunning(true)
+        MeshState.event(if (hub) "Hub mode running" else "Personal mode running")
+
+        scope.launch {
+            // Make sure our own key announcement exists, so anyone who meets us can write back.
+            runCatching { mailbox.publishKeyReg() }
+                .onFailure { Log.w(TAG, "keyreg failed", it) }
+        }
+
+        if (hub) {
+            runCatching {
+                web = HubWebServer(mailbox).also { it.start() }
+                MeshState.event("Noticeboard page on port " + HubWebServer.PORT)
+            }.onFailure {
+                Log.w(TAG, "web server failed to start", it)
+                MeshState.event("Noticeboard page could not start: " + it.message)
+            }
+        }
+
+        scope.launch {
+            while (isActive) {
+                delay(SWEEP_INTERVAL_MS)
+                runCatching { mailbox.sweep() }.onFailure { Log.w(TAG, "sweep failed", it) }
+                MeshState.setPeers(engine?.connectedPeers ?: 0)
+            }
+        }
+    }
+
+    /** Local-only hotspot arrived in Android 8. Older hubs still work, just without the web page. */
+    private fun hotspotController(): LocalHotspot? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        return hotspot ?: LocalHotspot(this).also { hotspot = it }
+    }
+
+    override fun onDestroy() {
+        hotspot?.stop()
+        transport?.stop()
+        web?.stop()
+        scope.cancel()
+        MeshState.setRunning(false)
+        MeshState.setHotspot(null)
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    // ---- notification ---------------------------------------------------
+
+    private fun startInForeground(text: String) {
+        ServiceCompat.startForeground(
+            this, NOTIFICATION_ID, notification(text),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            } else {
+                0
+            },
+        )
+    }
+
+    private fun notification(text: String): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, MeshService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(if (prefs.isHub) "Subspace hub" else "Subspace")
+            .setContentText(text)
+            .setSmallIcon(R.drawable.ic_stat_mesh)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(open)
+            .addAction(0, "Stop", stop)
+            .build()
+    }
+
+    private fun updateNotification(text: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager?.notify(NOTIFICATION_ID, notification(text))
+    }
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val channel = NotificationChannel(
+            CHANNEL_ID, "Mesh service", NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Keeps the mesh running with the screen off"
+            setShowBadge(false)
+        }
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+    }
+
+    companion object {
+        private const val TAG = "MeshService"
+        private const val CHANNEL_ID = "mesh"
+        private const val NOTIFICATION_ID = 1
+        const val ACTION_STOP = "club.laindon.mesh.STOP"
+        const val ACTION_HOTSPOT_START = "club.laindon.mesh.HOTSPOT_START"
+        const val ACTION_HOTSPOT_STOP = "club.laindon.mesh.HOTSPOT_STOP"
+
+        private val SWEEP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(15)
+
+        fun start(context: Context) {
+            Prefs(context).serviceEnabled = true
+            ContextCompat.startForegroundService(
+                context, Intent(context, MeshService::class.java),
+            )
+        }
+
+        fun stop(context: Context) {
+            Prefs(context).serviceEnabled = false
+            context.startService(
+                Intent(context, MeshService::class.java).setAction(ACTION_STOP)
+            )
+        }
+
+        fun hotspot(context: Context, on: Boolean) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, MeshService::class.java)
+                    .setAction(if (on) ACTION_HOTSPOT_START else ACTION_HOTSPOT_STOP),
+            )
+        }
+    }
+}
