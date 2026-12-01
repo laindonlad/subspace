@@ -31,6 +31,7 @@ import club.laindon.mesh.ui.MainActivity
 import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -52,6 +53,9 @@ class MeshService : Service() {
 
     private lateinit var prefs: Prefs
     private lateinit var mailbox: Mailbox
+    /** Everything the radios and the exchange are doing, so that a restart can end all of it. */
+    private var radioScope: CoroutineScope? = null
+    private var restarting: Job? = null
     private var transport: Transport? = null
     private var engine: SyncEngine? = null
     private var web: HubWebServer? = null
@@ -70,6 +74,17 @@ class MeshService : Service() {
                 prefs.serviceEnabled = false
                 stopSelf()
                 return START_NOT_STICKY
+            }
+
+            ACTION_RESTART -> {
+                // Already between stopping and starting: it will start with whatever is set by then.
+                if (restarting?.isActive == true) return START_STICKY
+                if (transport == null) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                restartMesh()
+                return START_STICKY
             }
 
             ACTION_HOTSPOT_START -> {
@@ -96,7 +111,37 @@ class MeshService : Service() {
         return START_STICKY
     }
 
+    /**
+     * Off and on again, for a setting the radios read only when they start: the name is in the
+     * advert. The gap is there because Android stops an advert in its own time, and Nearby asked to
+     * start while still advertising answers "already advertising" and goes on using the old name.
+     */
+    private fun restartMesh() {
+        stopRadios()
+        MeshState.event("Restarting the mesh")
+        restarting = scope.launch(Dispatchers.Main) {
+            delay(RESTART_GAP_MS)
+            if (transport == null) startMesh()
+        }
+    }
+
+    private fun stopRadios() {
+        mailbox.onQueued = {}
+        mailbox.onReceived = {}
+        mailbox.onNewerVersion = {}
+        transport?.stop()
+        transport = null
+        engine = null
+        web?.stop()
+        web = null
+        radioScope?.cancel()
+        radioScope = null
+        MeshState.setPeers(0)
+    }
+
     private fun startMesh() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        radioScope = scope
         val hub = prefs.isHub
         val name = prefs.displayName.ifBlank { mailbox.me.shortCode }
 
@@ -190,11 +235,7 @@ class MeshService : Service() {
 
     override fun onDestroy() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) hotspot?.stop()
-        mailbox.onQueued = {}
-        mailbox.onReceived = {}
-        mailbox.onNewerVersion = {}
-        transport?.stop()
-        web?.stop()
+        stopRadios()
         scope.cancel()
         MeshState.setRunning(false)
         MeshState.setHotspot(null)
@@ -258,10 +299,12 @@ class MeshService : Service() {
         private const val CHANNEL_ID = "mesh"
         private const val NOTIFICATION_ID = 1
         const val ACTION_STOP = "club.laindon.mesh.STOP"
+        const val ACTION_RESTART = "club.laindon.mesh.RESTART"
         const val ACTION_HOTSPOT_START = "club.laindon.mesh.HOTSPOT_START"
         const val ACTION_HOTSPOT_STOP = "club.laindon.mesh.HOTSPOT_STOP"
 
         private val SWEEP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(15)
+        private const val RESTART_GAP_MS = 2_000L
 
         fun start(context: Context) {
             Prefs(context).serviceEnabled = true
@@ -274,6 +317,13 @@ class MeshService : Service() {
             Prefs(context).serviceEnabled = false
             context.startService(
                 Intent(context, MeshService::class.java).setAction(ACTION_STOP)
+            )
+        }
+
+        /** Only while it is running. One that is stopped picks up every setting when it starts. */
+        fun restart(context: Context) {
+            context.startService(
+                Intent(context, MeshService::class.java).setAction(ACTION_RESTART)
             )
         }
 

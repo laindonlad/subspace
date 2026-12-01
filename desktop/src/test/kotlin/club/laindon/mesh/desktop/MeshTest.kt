@@ -2,6 +2,7 @@ package club.laindon.mesh.desktop
 
 import club.laindon.mesh.Version
 import club.laindon.mesh.core.Mailbox
+import club.laindon.mesh.core.People
 import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.core.Routes
 import club.laindon.mesh.core.Settings
@@ -154,6 +155,218 @@ class MeshTest {
      */
     private fun MeshRecord.carriedFor(ago: Long) =
         copy(text = null, receivedAt = System.currentTimeMillis() - ago)
+
+    // ---- names, favourites and who is offered ------------------------------
+
+    private suspend fun nameOf(other: Node, at: Node) = at.store.contacts.byId(other.id)?.name
+
+    @Test
+    fun `a name added later replaces the code people already know`() = runBlocking {
+        val alice = Node("")
+        val bob = Node("Bob")
+        listOf(alice, bob).forEach { it.mailbox.announce() }
+        meet(alice, bob)
+        assertEquals(alice.mailbox.me.shortCode, nameOf(alice, bob))
+
+        assertEquals("Alice", alice.mailbox.setName("  Alice\n"))
+        meet(alice, bob)
+        assertEquals("Alice", nameOf(alice, bob))
+
+        // And again, since nobody has vouched for the first one.
+        alice.mailbox.setName("Alice B")
+        meet(alice, bob)
+        assertEquals("Alice B", nameOf(alice, bob))
+
+        // Taking the name away does not take it from those who know it.
+        alice.mailbox.setName("")
+        meet(alice, bob)
+        assertEquals("Alice B", nameOf(alice, bob))
+    }
+
+    @Test
+    fun `a later name reaches people by way of somebody else`() = runBlocking {
+        val alice = Node("")
+        val bob = Node("Bob")
+        val carol = Node("Carol")
+        listOf(alice, bob, carol).forEach { it.mailbox.announce() }
+        meet(alice, bob)
+        meet(bob, carol)
+        assertEquals(alice.mailbox.me.shortCode, nameOf(alice, carol))
+        alice.mailbox.setName("Alice")
+        meet(alice, bob)
+        meet(bob, carol)
+        assertEquals("Alice", nameOf(alice, carol))
+    }
+
+    @Test
+    fun `a confirmed name is not changed over the air, unless it was only a code`() = runBlocking {
+        val alice = Node("Alice")
+        val bob = Node("Bob")
+        val plain = Node("")
+        bob.knows(alice, confirmed = true)
+        bob.mailbox.addContactFromString(plain.mailbox.me.contactString(""), confirmed = true).getOrThrow()
+        alice.mailbox.setName("Mallory")
+        plain.mailbox.setName("Pat")
+        meet(alice, bob)
+        meet(plain, bob)
+        assertEquals("Alice", nameOf(alice, bob))
+        assertEquals("Pat", nameOf(plain, bob))
+        assertTrue(bob.store.contacts.byId(plain.id)!!.confirmed)
+    }
+
+    @Test
+    fun `an older announcement does not bring an old name back`() = runBlocking {
+        val alice = Node("Old")
+        val bob = Node("Bob")
+        alice.mailbox.announce()
+        val old = alice.store.records.ownOfKind(alice.id, MeshRecord.KIND_KEYREG, 0).single()
+        delay(5)
+        alice.mailbox.setName("New")
+        val new = alice.store.records.ownOfKind(alice.id, MeshRecord.KIND_KEYREG, 0).single()
+        bob.mailbox.ingest(new)
+        bob.mailbox.ingest(old)
+        assertEquals("New", nameOf(alice, bob))
+    }
+
+    @Test
+    fun `a name announced before the update is picked up at the next sweep`() = runBlocking {
+        val alice = Node("Alice")
+        val bob = Node("Bob")
+        alice.mailbox.announce()
+        bob.mailbox.ingest(alice.store.records.ownOfKind(alice.id, MeshRecord.KIND_KEYREG, 0).single())
+        val c = bob.store.contacts.byId(alice.id)!!
+        bob.store.contacts.put(c.copy(name = alice.mailbox.me.shortCode))
+        bob.mailbox.sweep()
+        assertEquals("Alice", nameOf(alice, bob))
+    }
+
+    private suspend fun offered(at: Node) = at.mailbox.people().first().map { it.mailboxId }
+
+    /** As though [other] had last been met that long ago. */
+    private suspend fun lastMetAgo(at: Node, other: Node, ago: Long) {
+        val then = System.currentTimeMillis() - ago
+        at.store.contacts.delete(other.id)
+        val keys = other.mailbox.me
+        at.store.contacts.put(
+            Contact(other.id, other.label, keys.signPublic, keys.boxPublic, addedAt = then, lastSeen = People.day(then))
+        )
+    }
+
+    @Test
+    fun `someone not seen for thirty days is left off, and comes back when met`() = runBlocking {
+        val bob = Node("Bob")
+        val alice = Node("Alice")
+        lastMetAgo(bob, alice, days(30))
+        assertEquals(listOf(alice.id), offered(bob))
+        lastMetAgo(bob, alice, days(31))
+        assertEquals(emptyList(), offered(bob))
+
+        // Their keys stay, so what they write still verifies and can be answered.
+        bob.mailbox.sweep()
+        assertEquals(0L, bob.store.contacts.byId(alice.id)!!.lastSeen)
+        val mail = write(alice, bob)
+        assertEquals(Mailbox.Ingest.NEW, bob.mailbox.ingest(mail))
+        assertTrue(inbox(bob).single().verified)
+        assertEquals(listOf(alice.id), offered(bob), "heard from")
+
+        lastMetAgo(bob, alice, days(40))
+        meet(alice, bob)
+        assertEquals(listOf(alice.id), offered(bob), "met")
+        val seen = bob.store.contacts.byId(alice.id)!!.lastSeen
+        assertEquals(People.day(System.currentTimeMillis()), seen, "the day, and not the time")
+    }
+
+    @Test
+    fun `favourites and confirmed people are never left off`() = runBlocking {
+        val bob = Node("Bob")
+        val alice = Node("Alice")
+        lastMetAgo(bob, alice, days(90))
+        bob.mailbox.setFavourite(alice.id, true)
+        assertEquals(listOf(alice.id), offered(bob))
+        assertFalse(bob.store.contacts.byId(alice.id)!!.trusted, "a star vouches for nobody")
+        bob.mailbox.setFavourite(alice.id, false)
+        assertEquals(emptyList(), offered(bob))
+        bob.mailbox.confirmContact(alice.id)
+        assertEquals(listOf(alice.id), offered(bob))
+    }
+
+    @Test
+    fun `a hub notes no visit, and leaves nobody off`() = runBlocking {
+        val hub = Node("Hub", hub = true)
+        val alice = Node("Alice")
+        lastMetAgo(hub, alice, days(90))
+        meet(alice, hub)
+        hub.mailbox.sweep()
+        assertEquals(0L, hub.store.contacts.byId(alice.id)!!.lastSeen)
+        assertEquals(listOf(alice.id), offered(hub))
+    }
+
+    @Test
+    fun `carrying mail leaves no note of who wrote it, and a clock ahead does not count`() = runBlocking {
+        val bob = Node("Bob")
+        val alice = Node("Alice")
+        val carol = Node("Carol")
+        lastMetAgo(bob, alice, days(40))
+        assertEquals(Mailbox.Ingest.NEW, bob.mailbox.ingest(write(alice, carol)))
+        assertEquals(emptyList(), offered(bob))
+        assertEquals(Mailbox.Ingest.NEW, bob.mailbox.ingest(alice.mailbox.postNotice("here")))
+        assertEquals(listOf(alice.id), offered(bob))
+        assertTrue(bob.store.contacts.byId(alice.id)!!.lastSeen <= System.currentTimeMillis())
+    }
+
+    @Test
+    fun `only favourites are shown until a search or everyone is asked for`() {
+        fun person(n: Int, name: String, star: Boolean = false) =
+            Contact((n + 1).toString(16).repeat(32), name, ByteArray(0), ByteArray(0), favourite = star)
+        val names = listOf("Ann Lee", "Bob", "Cat", "Dan", "Eve", "Fay Lee")
+        val people = names.mapIndexed { i, n -> person(i, n, star = n == "Fay Lee") }
+        fun rows(query: String = "", everyone: Boolean = false, chosen: String? = null) =
+            People.offer(people, query, everyone, chosen).map { it.name }
+
+        assertEquals(listOf("Fay Lee"), rows())
+        assertEquals(listOf("Fay Lee", "Bob"), rows(chosen = people[1].mailboxId))
+        assertEquals(listOf("Fay Lee", "Ann Lee"), rows("lee"))
+        assertEquals(listOf("Ann Lee"), rows(" LEE  an "))
+        assertEquals(listOf("Fay Lee", "Ann Lee"), rows("l"), "and not everyone, by the LDN- of their codes")
+        assertEquals(emptyList(), rows("zed"))
+        assertEquals(listOf("Bob"), rows("zed", chosen = people[1].mailboxId), "never sent out of sight")
+        assertEquals(listOf("Fay Lee") + names.dropLast(1), rows(everyone = true))
+        assertEquals(listOf("Bob"), rows(Identity.shortCodeFor(people[1].mailboxId)))
+
+        // With no favourites, a short list is simply shown.
+        val plain = people.map { it.copy(favourite = false) }
+        assertEquals(5, People.offer(plain.take(5), "", false, null).size)
+        assertEquals(0, People.offer(plain, "", false, null).size)
+    }
+
+    @Test
+    fun `a database from before favourites keeps its contacts, all of them offered`() = runBlocking {
+        val file = File(Files.createTempDirectory("subspace-old").toFile().apply { deleteOnExit() }, "mesh.db")
+        val alice = Node("Alice").mailbox.me
+        java.sql.DriverManager.getConnection("jdbc:sqlite:" + file.absolutePath).use { db ->
+            db.createStatement().use {
+                it.execute(
+                    "CREATE TABLE contacts (mailboxId TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, " +
+                        "signPublic BLOB NOT NULL, boxPublic BLOB NOT NULL, homeHub TEXT, " +
+                        "clubSigned INTEGER NOT NULL, addedAt INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, " +
+                        "isHub INTEGER NOT NULL DEFAULT 0, lastMet INTEGER NOT NULL DEFAULT 0, " +
+                        "homeHubAt INTEGER NOT NULL DEFAULT 0)"
+                )
+                it.execute(
+                    "INSERT INTO contacts (mailboxId, name, signPublic, boxPublic, clubSigned, addedAt) " +
+                        "VALUES ('" + alice.mailboxId + "', 'Alice', x'00', x'00', 0, 0)"
+                )
+            }
+        }
+        repeat(2) { // the second opening must not mark anyone as seen again
+            val store = SqliteStore(file)
+            val c = store.contacts.byId(alice.mailboxId)!!
+            assertEquals(People.day(System.currentTimeMillis()), c.lastSeen)
+            assertFalse(c.favourite)
+            assertTrue(People.listed(c, hub = false, now = System.currentTimeMillis()))
+            store.close()
+        }
+    }
 
     // ---- the four bugs ---------------------------------------------------
 

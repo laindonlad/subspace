@@ -3,6 +3,7 @@ package club.laindon.mesh.desktop.ui
 import club.laindon.mesh.art.About
 import club.laindon.mesh.art.Art
 import club.laindon.mesh.core.Mailbox
+import club.laindon.mesh.core.People
 import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Blocked
@@ -54,6 +55,21 @@ private fun JPanel.replaceWith(children: List<JComponent>) {
     repaint()
 }
 
+private const val FAVOURITE_NOTE =
+    "Press the star beside someone to keep them here. Anyone not seen for " + People.DROP_DAYS +
+        " days is left off, unless you have starred or confirmed them."
+private const val FAVOURITE_NOTE_HUB =
+    "Press the star beside someone to keep them here. A hub keeps no note of who it meets, so nobody " +
+        "is left off."
+
+private const val NAME_QUESTION = "Save this name? It is announced to people nearby when the mesh is next started."
+private const val NAME_RESTARTS =
+    "Save this name and restart the mesh? It is announced to people nearby at once. The mesh is off " +
+        "for a few seconds, and anything being exchanged is finished at the next meeting."
+private const val NAME_UNSAVED = "Not saved yet. Nobody sees this name until you save it."
+private const val NAME_NONE = "You have no name yet, so other people see only your code."
+private const val NAME_SAVED = "This is the name people see. Anyone who has confirmed you keeps the name they know."
+
 private const val COPIES_NOTE =
     "How many copies of each message you write can be handed from phone to phone. More can arrive " +
         "sooner, and costs other phones more battery and space. It applies to new messages. Hubs " +
@@ -101,17 +117,19 @@ private fun blockButton(verified: Boolean, onBlock: () -> Unit) =
 /** Asks first, as the phone does: a slip must not lose a message that exists nowhere else. */
 private fun askButton(label: String, icon: Art.Icon, question: String, onYes: () -> Unit): JComponent {
     val button = Pill(label, icon = icon, quiet = true) {}
-    button.addActionListener {
-        // Wrapped by hand: an option pane shows a long line as one very wide window.
-        val lines = question.split('\n').joinToString("\n") { it.replace(Regex("(.{1,70})(\\s+|$)"), "$1\n").trimEnd() }
-        val answer = JOptionPane.showOptionDialog(
-            SwingUtilities.getWindowAncestor(button), lines, label,
-            JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, SwingIcon(icon, 32, Color(0x2F, 0x7D, 0x58)),
-            arrayOf(label, "Cancel"), "Cancel",
-        )
-        if (answer == 0) onYes()
-    }
+    button.addActionListener { if (asked(button, label, icon, question)) onYes() }
     return button
+}
+
+private fun asked(over: JComponent, label: String, icon: Art.Icon, question: String): Boolean {
+    // Wrapped by hand: an option pane shows a long line as one very wide window.
+    val lines = question.split('\n').joinToString("\n") { it.replace(Regex("(.{1,70})(\\s+|$)"), "$1\n").trimEnd() }
+    val answer = JOptionPane.showOptionDialog(
+        SwingUtilities.getWindowAncestor(over), lines, label,
+        JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, SwingIcon(icon, 32, Color(0x2F, 0x7D, 0x58)),
+        arrayOf(label, "Cancel"), "Cancel",
+    )
+    return answer == 0
 }
 
 /**
@@ -397,6 +415,15 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
     private var selected: String? = null
     private var sending = false
 
+    /** Everyone is listed because the button was pressed, rather than the favourites alone. */
+    private var all = false
+
+    private val search = Field("Search by name", limit = 100, singleLine = true)
+    private val about = note("")
+    private val more: Pill = Pill("Show everyone", icon = Art.PEOPLE, quiet = true) {
+        all = !all
+        draw()
+    }
     private val people = column(6)
     private val message = Field("Message", limit = MESSAGE_LIMIT, minRows = 4)
     private val count = label("0 / $MESSAGE_LIMIT characters")
@@ -409,7 +436,10 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
     override val view: JComponent = scrolling(
         ScreenBody(
             section(Art.PEN, "To"),
+            search,
+            about,
             people,
+            inline(more),
             message,
             count,
             inline(send),
@@ -426,7 +456,8 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
             enable()
         }
         code.onChange { enable() }
-        model.watch(model.contacts) {
+        search.onChange { draw() }
+        model.watch(model.people) {
             everyone = it
             listPeople()
         }
@@ -439,7 +470,7 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
 
     private fun listPeople() {
         contacts = everyone.filter { it.mailboxId !in blocked }
-        if (selected in blocked) selected = null
+        if (contacts.none { it.mailboxId == selected }) selected = null
         draw()
         enable()
     }
@@ -464,7 +495,23 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
     }
 
     private fun draw() {
-        val key = selected + contacts.joinToString { it.mailboxId + it.name + it.clubSigned + it.confirmed + it.isHub }
+        val shown = People.offer(contacts, search.value, all, selected)
+        val searching = search.value.isNotBlank()
+        val few = contacts.isEmpty() || People.fewEnough(contacts)
+        search.isVisible = contacts.isNotEmpty()
+        more.isVisible = !searching && !few
+        more.text = if (all) "Show fewer" else "Show everyone (" + contacts.size + ")"
+        val words = when {
+            searching && People.search(contacts, search.value).isEmpty() -> "Nobody by that name."
+            !searching && contacts.isNotEmpty() && contacts.none { it.favourite } ->
+                if (model.isHub) FAVOURITE_NOTE_HUB else FAVOURITE_NOTE
+            else -> ""
+        }
+        about.put(words)
+        about.isVisible = words.isNotEmpty()
+
+        val key = selected + contacts.isEmpty() +
+            shown.joinToString { it.mailboxId + it.name + it.clubSigned + it.confirmed + it.isHub + it.favourite }
         if (key == drawn) return
         drawn = key
         if (contacts.isEmpty()) {
@@ -473,7 +520,8 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
             people.replaceWith(listOf(emptyState(Art.PEOPLE, text)))
             return
         }
-        people.replaceWith(contacts.flatMap { c ->
+        val listed = shown.take(MAX_SHOWN)
+        val rows = listed.flatMap { c ->
             val chosen = c.mailboxId == selected
             val about = shortOf(c.mailboxId) + (if (c.isHub) " - hub" else "") + when {
                 c.clubSigned -> " - registered in person"
@@ -486,12 +534,22 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
                 c.name + (if (chosen) ", chosen" else ""), colour, chosen,
             ) {
                 selected = c.mailboxId
+                all = false
+                search.value = "" // which draws, unless it was blank already
                 draw()
                 enable()
                 message.area.requestFocusInWindow()
             }
-            if (chosen && !c.trusted) listOf(choice, confirmation(c)) else listOf(choice)
-        })
+            val star = Pill("", icon = if (c.favourite) Art.STARRED else Art.STAR, quiet = true) {
+                model.favourite(c, !c.favourite)
+            }
+            star.accessibleContext.accessibleName =
+                (if (c.favourite) "Remove from favourites: " else "Add to favourites: ") + c.name
+            val row = fillRow(choice, star)
+            if (chosen && !c.trusted) listOf(row, confirmation(c)) else listOf(row)
+        }
+        val rest = shown.size - listed.size
+        people.replaceWith(if (rest > 0) rows + note("and $rest more. Search to find them.") else rows)
     }
 
     private fun confirmation(c: Contact): JComponent = Card(6).apply {
@@ -783,7 +841,9 @@ internal class MeScreen(private val model: ClientModel) : Screen {
 
     private val qr = Picture(220)
     private val code = WrapText("", Type.MONO, Palette.MUTED)
-    private val name = Field("Name others see", limit = 24, singleLine = true)
+    private val name = Field("Name others see", limit = Mailbox.MAX_NAME, singleLine = true)
+    private val nameNote = note("")
+    private val saveName: Pill = Pill("Save name", filled = true, icon = Art.TICK) { askName() }
     private val run: Pill = Pill("Start mesh", filled = true, icon = Art.PLAY) {
         if (model.running.value) model.stop() else model.start()
     }
@@ -814,7 +874,8 @@ internal class MeScreen(private val model: ClientModel) : Screen {
             },
             divider(),
             name,
-            note("Changing this takes effect when the mesh is next started."),
+            nameNote,
+            inline(saveName),
             fillRow(
                 column(
                     2,
@@ -843,10 +904,9 @@ internal class MeScreen(private val model: ClientModel) : Screen {
 
     init {
         name.value = model.displayName
-        name.onChange {
-            model.displayName = name.value.trim()
-            showCode()
-        }
+        name.onChange { showName() }
+        name.onKey("ENTER") { askName() }
+        showName()
         showCode()
         showPage(model.isHub)
         showRouting(model.isHub)
@@ -867,6 +927,33 @@ internal class MeScreen(private val model: ClientModel) : Screen {
             run.filled = !it
         }
         model.watch(model.held) { held.text = "Holding $it records" }
+    }
+
+    private fun nameChanged() = Mailbox.cleanName(name.value) != model.displayName
+
+    /** Saved by a button, not as it is typed: half a name must not go out to everyone. */
+    private fun showName() {
+        val changed = nameChanged()
+        saveName.isVisible = changed
+        nameNote.put(
+            when {
+                changed -> NAME_UNSAVED
+                model.displayName.isBlank() -> NAME_NONE
+                else -> NAME_SAVED
+            }
+        )
+    }
+
+    private fun askName() {
+        if (!nameChanged()) return
+        val question = if (model.running.value) NAME_RESTARTS else NAME_QUESTION
+        if (!asked(saveName, "Save name", Art.PERSON, question)) return
+        val typed = name.value
+        model.setName(typed) { ok ->
+            if (ok && name.value == typed) name.value = model.displayName
+            showName()
+            showCode()
+        }
     }
 
     private fun showCode() {

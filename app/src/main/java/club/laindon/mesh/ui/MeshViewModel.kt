@@ -8,11 +8,13 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import club.laindon.mesh.MeshApp
+import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.core.Prefs
 import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.data.Blocked
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.MeshRecord
+import club.laindon.mesh.service.MeshService
 import club.laindon.mesh.service.MeshState
 import club.laindon.mesh.transport.NearbyTransport
 import club.laindon.mesh.update.Updates
@@ -59,6 +61,10 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
     val contacts: StateFlow<List<Contact>> =
         mailbox.contactList().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** Those to offer on the Write screen. [contacts] is everyone, for putting names to mail. */
+    val people: StateFlow<List<Contact>> =
+        mailbox.people().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val blocked: StateFlow<List<Blocked>> =
         mailbox.blocked().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -84,11 +90,26 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
             prefs.bluetoothLink = value
         }
 
-    var displayName: String
-        get() = prefs.displayName
-        set(value) {
-            prefs.displayName = value
+    /** The name in use. [nameDraft] is what is in the box, which nobody sees until it is saved. */
+    var displayName by mutableStateOf(prefs.displayName)
+        private set
+
+    var nameDraft by mutableStateOf(prefs.displayName)
+
+    val nameChanged: Boolean get() = Mailbox.cleanName(nameDraft) != displayName
+
+    fun saveName() = viewModelScope.launch {
+        displayName = mailbox.setName(nameDraft)
+        nameDraft = displayName
+        if (MeshState.running.value) {
+            // Refused only if the app is no longer in front, in which case say what is left to do.
+            runCatching { MeshService.restart(getApplication()) }
+                .onSuccess { _toast.value = "Name saved. Restarting the mesh." }
+                .onFailure { _toast.value = "Name saved. Stop and start the mesh to use it." }
+        } else {
+            _toast.value = "Name saved. It goes out when the mesh is started."
         }
+    }
 
     val serviceWanted: Boolean get() = prefs.serviceEnabled
 
@@ -246,6 +267,10 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmContact(contact: Contact) = viewModelScope.launch {
         mailbox.confirmContact(contact.mailboxId)
         _toast.value = "Confirmed " + contact.name
+    }
+
+    fun favourite(contact: Contact, on: Boolean) = viewModelScope.launch {
+        mailbox.setFavourite(contact.mailboxId, on)
     }
 
     fun markRead(id: String) = viewModelScope.launch { mailbox.markRead(id) }

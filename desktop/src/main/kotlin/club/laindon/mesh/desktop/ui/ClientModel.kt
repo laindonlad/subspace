@@ -35,6 +35,9 @@ internal class ClientModel(private val node: DesktopNode) {
     val outbox: Flow<List<MeshRecord>> = mailbox.outbox()
     val notices: Flow<List<MeshRecord>> = mailbox.notices()
     val contacts: Flow<List<Contact>> = mailbox.contactList()
+
+    /** Those to offer on the Write screen. [contacts] is everyone, for putting names to mail. */
+    val people: Flow<List<Contact>> = mailbox.people()
     val blocked: Flow<List<Blocked>> = mailbox.blocked()
     val held: Flow<Int> = mailbox.heldCount()
 
@@ -48,11 +51,7 @@ internal class ClientModel(private val node: DesktopNode) {
     val bluetooth get() = node.bluetooth
     val ble get() = node.ble
 
-    var displayName: String
-        get() = node.settings.displayName
-        set(value) {
-            node.settings.displayName = value
-        }
+    val displayName: String get() = node.settings.displayName
 
     /** A newer build heard from a phone or another node, or zero. See `Mailbox.newerVersion`. */
     val newerVersion: Int get() = mailbox.newerVersion
@@ -172,13 +171,21 @@ internal class ClientModel(private val node: DesktopNode) {
         null
     }
 
+    /** The name is in what the radios advertise, so they start again to say the new one. */
+    fun setName(name: String, done: (Boolean) -> Unit) = act(done) {
+        mailbox.setName(name)
+        if (node.restart()) "Name saved. Restarting the mesh." else "Name saved. It goes out when the mesh is started."
+    }
+
+    fun favourite(contact: Contact, on: Boolean) = act {
+        mailbox.setFavourite(contact.mailboxId, on)
+        null
+    }
+
     /** Takes effect at once: there is no service to restart by hand here as there is on a phone. */
     fun setHub(on: Boolean) = act {
         node.settings.isHub = on
-        if (node.state.running.value) {
-            node.stop()
-            node.start()
-        }
+        node.restart()
         null
     }
 

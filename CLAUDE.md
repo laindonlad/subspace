@@ -74,7 +74,7 @@ instead of two that have to be kept in agreement.
 :core        the mesh. No Android, no platform.
   sync/        SyncEngine: the exchange script, driven off whatever Transport is connected
   core/        Mailbox (compose, ingest, receipts, expiry, courier load) + Routes (which of two
-               devices is nearer a hub) + Rooms (the noticeboard) + Settings interface
+               devices is nearer a hub) + People (who the Write screen offers) + Rooms (the noticeboard) + Settings interface
   data/        MeshRecord, Contact, and the RecordStore / ContactStore interfaces
   proto/       Wire: canonical signing bytes and the frame encodings
   crypto/      CryptoBox (primitives) + Identity + SecretStore interface
@@ -296,8 +296,17 @@ outbound record delivered and dropping any courier copy.
   only, so a lie ages out while a real one is heard again at the next meeting. It decides nothing
   in the exchange, which is what the revision is for, and nothing installs itself: each app only
   says how to catch up, which grid down means a hub's web page or "Pass the app on".
-- **`lastMet` is kept for hubs only, by phones only**, and forgotten after 30 days. A hub must not
-  log who visits it.
+- **`lastMet` is kept for hubs only, by phones only**, and forgotten after 30 days. For people there
+  is only `lastSeen`, a day with no time in it, forgotten after 30 days too. A hub must not log who
+  visits it, so it keeps neither, and its Write list leaves nobody off.
+- **Not seen for 30 days means off the Write list, never deleted** (`People.listed`). The keys have to
+  stay, or that person's signatures and receipts stop counting. Favourites and trusted contacts are
+  always listed. Seen means met, or a public record or something to us from them; never mail being
+  carried, which would leave a note of who was writing.
+- **A `keyreg` renames somebody already known**, unless the contact is trusted and has a real name: a
+  ticked contact must not turn into somebody else. Blank or a bare code never replaces a name.
+- **A name is saved by a button and a confirmation**, never as it is typed, and that restarts the
+  radios (`MeshService.restart`, `DesktopNode.restart`) because the advert carries it.
 - **A receipt's `ref` lives inside its signed body**, not in the JSON. The column is derived on
   parse. Sending it separately would let a courier retarget an acknowledgement at other mail.
 - **`to` and `from` are SQL keywords**, so the columns are `to_mb` / `from_mb` while the wire

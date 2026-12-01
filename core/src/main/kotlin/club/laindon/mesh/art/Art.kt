@@ -19,6 +19,9 @@ object Art {
     const val GRID = 24f
     const val STROKE = 1.8f
 
+    private const val STAR_SHAPE =
+        "M12 3.5 L14.6 8.9 L20.5 9.7 L16.2 13.8 L17.3 19.7 L12 16.8 L6.7 19.7 L7.8 13.8 L3.5 9.7 L9.4 8.9 Z"
+
     val MAIL = Icon(box(3.5f, 5.5f, 17f, 13f, 2.5f) + "M4.5 8 L12 13.5 L19.5 8")
     val PEN = Icon("M4 20 L5 15.5 L16 4.5 Q17 3.5 18 4.5 L19.5 6 Q20.5 7 19.5 8 L8.5 19 Z M14 6.5 L17.5 10")
     val SEND = Icon("M3.5 11.5 L20.5 4 L14.5 20.5 L11 13.5 Z M11 13.5 L20.5 4")
@@ -44,6 +47,8 @@ object Art {
             "M10.3 10.5 L10.5 16.5 M13.7 10.5 L13.5 16.5",
     )
     val BLOCK = Icon(ring(12f, 12f, 8f) + "M6.4 6.4 L17.6 17.6")
+    val STAR = Icon(STAR_SHAPE)
+    val STARRED = Icon(STAR_SHAPE, STAR_SHAPE)
     val PLUS = Icon("M12 5 L12 19 M5 12 L19 12")
     val SCAN = Icon(
         "M4 8.5 L4 4 L8.5 4 M15.5 4 L20 4 L20 8.5 M20 15.5 L20 20 L15.5 20 M8.5 20 L4 20 L4 15.5 M7.5 12 L16.5 12",

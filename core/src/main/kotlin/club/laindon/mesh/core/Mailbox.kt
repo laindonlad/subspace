@@ -14,6 +14,7 @@ import club.laindon.mesh.proto.Held
 import club.laindon.mesh.proto.Wire
 import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import java.util.concurrent.TimeUnit
 
 /**
@@ -53,7 +54,15 @@ class Mailbox(
     fun outbox(): Flow<List<MeshRecord>> = records.outbox(mailboxId)
     fun notices(): Flow<List<MeshRecord>> = records.notices(System.currentTimeMillis(), BOARD_LIMIT)
     fun heldCount(): Flow<Int> = records.heldCount(System.currentTimeMillis())
+
+    /** Everyone whose keys are held, for putting names to mail. [people] is who to offer. */
     fun contactList(): Flow<List<Contact>> = contacts.all()
+
+    /** Those to offer when writing. See [People.listed]. */
+    fun people(): Flow<List<Contact>> = contacts.all().map { all ->
+        val now = System.currentTimeMillis()
+        all.filter { People.listed(it, prefs.isHub, now) }
+    }
 
     suspend fun waitingFor(mailbox: String): Int =
         records.waitingFor(mailbox, System.currentTimeMillis())
@@ -167,6 +176,19 @@ class Mailbox(
         val name = prefs.displayName.ifBlank { me.shortCode }
         val body = me.signPublic + me.boxPublic + name.toByteArray(Charsets.UTF_8)
         publishOnce(MeshRecord.KIND_KEYREG, body, name, KEYREG_TTL_MS, RENEW_KEYREG_MS)
+    }
+
+    /**
+     * Change the name others see, and announce it now: the announcement is what corrects people
+     * already met. The name a radio advertises is the node's to change, by starting the radio again.
+     *
+     * @return the name as it was kept.
+     */
+    suspend fun setName(name: String): String {
+        prefs.displayName = cleanName(name)
+        announce()
+        onQueued()
+        return prefs.displayName
     }
 
     /** "This is a hub." Only hubs say so. It does not say where it is. */
@@ -415,6 +437,9 @@ class Mailbox(
         }
 
         val mine = incoming.to == mailboxId
+        // Not mail between other people: carrying that should leave no note of who was writing.
+        val heard = mine || incoming.kind == MeshRecord.KIND_NOTICE || incoming.kind == MeshRecord.KIND_HUB
+        if (sender != null && heard) seen(sender, incoming.created)
         // Nobody is ever given more than half, so a larger claim is not to be believed.
         var stored = incoming.copy(
             courier = !mine, verified = verified, shares = incoming.shares.coerceIn(1, MAX_SHARES / 2),
@@ -463,20 +488,44 @@ class Mailbox(
         if (r.body.size < 64) return Ingest.REJECTED
         val signPk = r.body.copyOfRange(0, 32)
         val boxPk = r.body.copyOfRange(32, 64)
-        val name = String(r.body, 64, r.body.size - 64, Charsets.UTF_8)
+        val name = cleanName(String(r.body, 64, r.body.size - 64, Charsets.UTF_8))
 
         if (Identity.mailboxIdFor(signPk, boxPk) != r.from) return Ingest.REJECTED
         if (!CryptoBox.verify(Wire.canonicalBytes(r), r.sig, signPk)) return Ingest.REJECTED
 
         records.insertIfNew(r.copy(courier = true, verified = true, text = name))
         dropSuperseded()
-        if (r.from != mailboxId && contacts.byId(r.from) == null) {
+        if (r.from == mailboxId) return Ingest.NEW
+        val known = contacts.byId(r.from)
+        if (known == null) {
             contacts.put(
                 Contact(r.from, name.ifBlank { Identity.shortCodeFor(r.from) }, signPk, boxPk)
             )
             recheck(r.from)
+        } else if (records.byId(r.id) != null) { // not if a newer one is already here
+            renamed(known, name)?.let { contacts.put(it) }
+            seen(known, r.created)
         }
         return Ingest.NEW
+    }
+
+    /**
+     * Somebody already known announces another name: most often a phone met before its owner had
+     * typed one. It is signed, so it really is them. But a name the owner of this device has vouched
+     * for stays, unless it was only a code: a ticked contact must not turn into somebody else.
+     */
+    private fun renamed(c: Contact, name: String): Contact? {
+        val code = Identity.shortCodeFor(c.mailboxId)
+        if (name.isBlank() || name == code || name == c.name) return null
+        if (c.trusted && c.name != code) return null
+        return c.copy(name = name)
+    }
+
+    /** Met, or heard from, on that day. Never noted by a hub, which must not log who visits it. */
+    private suspend fun seen(c: Contact, at: Long) {
+        if (prefs.isHub) return
+        val day = People.day(minOf(at, System.currentTimeMillis())) // their clock may be ahead
+        if (day > c.lastSeen) contacts.noteSeen(c.mailboxId, day)
     }
 
     /** Receipts are plain text so couriers, who cannot read the mail, can still act on them. */
@@ -593,11 +642,22 @@ class Mailbox(
         records.pruneHanded()
         contacts.forgetRefused(now - HOME_HUB_MEMORY_MS)
         contacts.allNow().forEach { c ->
-            var kept = c
-            if (c.lastMet > 0 && now - c.lastMet > Routes.VISIT_MEMORY_MS) kept = kept.copy(lastMet = 0)
-            if (c.homeHub != null && now - c.homeHubAt > HOME_HUB_MEMORY_MS) kept = kept.copy(homeHub = null)
-            if (kept != c) contacts.put(kept)
+            // Read again before writing: much may have changed since the list was.
+            if (aged(c, now) != c) contacts.byId(c.mailboxId)?.let { contacts.put(aged(it, now)) }
         }
+    }
+
+    private suspend fun aged(c: Contact, now: Long): Contact {
+        var kept = c
+        if (c.lastMet > 0 && now - c.lastMet > Routes.VISIT_MEMORY_MS) kept = kept.copy(lastMet = 0)
+        if (c.homeHub != null && now - c.homeHubAt > HOME_HUB_MEMORY_MS) kept = kept.copy(homeHub = null)
+        if (c.lastSeen > 0 && (prefs.isHub || People.longAgo(c.lastSeen, now))) kept = kept.copy(lastSeen = 0)
+        // A name announced before this version, which is the first to take one.
+        if (c.name == Identity.shortCodeFor(c.mailboxId)) {
+            val name = records.announcedName(c.mailboxId)?.let { cleanName(it) }.orEmpty()
+            renamed(kept, name)?.let { kept = it }
+        }
+        return kept
     }
 
     // ---- contacts -------------------------------------------------------
@@ -645,12 +705,17 @@ class Mailbox(
     suspend fun met(mailboxId: String, isHub: Boolean) {
         val c = contacts.byId(mailboxId) ?: return
         val visit = isHub && !prefs.isHub
-        if (!visit && c.isHub == isHub) return
-        contacts.put(
-            c.copy(isHub = isHub, lastMet = if (visit) System.currentTimeMillis() else c.lastMet)
-        )
+        if (visit || c.isHub != isHub) {
+            contacts.put(
+                c.copy(isHub = isHub, lastMet = if (visit) System.currentTimeMillis() else c.lastMet)
+            )
+        }
+        seen(c, System.currentTimeMillis())
         if (isHub && !c.isHub) publishHomeHub()
     }
+
+    /** Offer this person first when writing. Nobody is told, and it confirms nothing. */
+    suspend fun setFavourite(id: String, on: Boolean) = contacts.setFavourite(id, on)
 
     // ---- the block list -------------------------------------------------
 
@@ -899,6 +964,16 @@ class Mailbox(
 
     companion object {
         private const val TAG = "Mailbox"
+
+        /** Characters in a name: what a radio can advertise. */
+        const val MAX_NAME = 24
+
+        /** One line, and short. Names come off the air as well as from the keyboard. */
+        fun cleanName(name: String): String {
+            val line = name.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim().take(MAX_NAME)
+            // Never half an emoji at the cut.
+            return (if (line.lastOrNull()?.isHighSurrogate() == true) line.dropLast(1) else line).trim()
+        }
 
         /**
          * Newest notices read for the board. They are sorted into rooms afterwards, so this is high:

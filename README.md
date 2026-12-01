@@ -181,7 +181,10 @@ in the same folder, which is the desktop equivalent of the `adb logcat` line abo
 4. **The mesh starts by itself** once the permissions prompt is answered, and again whenever the
    app is opened or the phone restarts. The status line should say it is advertising and listening.
    **Me tab → Stop mesh** turns it off, and it then stays off until **Start mesh** is pressed.
-5. **Nothing to pair.** Two running phones that meet exchange verified key announcements and
+5. **Give yourself a name**: **Me tab → Name others see → Save name**. It asks, restarts the mesh and
+   announces the name at once. People who already knew you by your code get it at the next meeting;
+   anyone who has confirmed you under a name keeps that one.
+6. **Nothing to pair.** Two running phones that meet exchange verified key announcements and
    appear in each other's contacts as "met nearby, not confirmed", because the keys are proven but
    the name is only what that phone calls itself. Tap the contact on **Write** to check their full
    address with them in person and confirm it. To add someone deliberately, press
@@ -189,6 +192,10 @@ in the same folder, which is the desktop equivalent of the `adb logcat` line abo
    (or on a PC node's screen). That confirms them too. The camera permission is asked for the first
    time you scan and used for nothing else. Without a camera, type the `subspace:1:...` line under
    their QR code into the box.
+
+   **Write** shows your favourites (the star beside a name). Search finds anyone else by name, and
+   **Show everyone** lists them. Anyone not seen for 30 days is left off unless starred or confirmed,
+   and comes back when met or heard from. A hub leaves nobody off, because it keeps no note of visits.
 
 **Without Google Play services** — an Amazon Fire tablet, a Huawei phone without it, a de-Googled
 ROM — there is no Nearby at all, and a build before this was handled said

@@ -4,6 +4,7 @@ import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.Version
+import club.laindon.mesh.core.People
 import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.data.MeshRecord
 import kotlinx.coroutines.flow.first
@@ -36,7 +37,8 @@ class Commands(private val node: DesktopNode) {
         home <n>|none           the hub you collect from (number from contacts)
         copies 16|24|32         copies each message you write starts with
         carry <days>|forever    how long to hold mail carried for other people
-        contacts                everyone we can write to
+        contacts [name]         everyone we can write to, or those whose name matches
+        star <n>                make a contact a favourite, or stop
         add <contact code>      add a contact from a pasted subspace:1:... code
         confirm <n> [yes]       check a contact met nearby really is who they say
         block <n> [yes]         stop hearing from a contact (number from contacts)
@@ -76,7 +78,8 @@ class Commands(private val node: DesktopNode) {
                 "home" -> home(rest)
                 "copies" -> copies(rest)
                 "carry" -> carry(rest)
-                "contacts" -> contacts()
+                "contacts" -> contacts(rest)
+                "star" -> star(rest)
                 "add" -> addContact(rest)
                 "confirm" -> confirm(rest)
                 "block" -> block(rest)
@@ -157,8 +160,8 @@ class Commands(private val node: DesktopNode) {
 
     private fun setName(name: String): String {
         if (name.isBlank()) return "Current name: " + node.displayName
-        node.settings.displayName = name.take(24)
-        return "Name set to " + node.settings.displayName + " (restart the radios to re-advertise)."
+        val kept = runBlocking { mailbox.setName(name) }
+        return "Name set to " + kept + (if (node.restart()) ". The mesh has been restarted." else ".")
     }
 
     private fun setHub(value: String): String = when (value.lowercase()) {
@@ -219,7 +222,13 @@ class Commands(private val node: DesktopNode) {
 
     fun contactList(): List<Contact> = runBlocking {
         val hidden = mailbox.blockedNow().map { it.mailboxId }.toSet()
-        mailbox.contactList().first().filter { it.mailboxId !in hidden }
+        mailbox.people().first().filter { it.mailboxId !in hidden }.sortedByDescending { it.favourite }
+    }
+
+    private fun star(rest: String): String {
+        val contact = resolve(rest) ?: return "star <number from contacts, or LDN-XXXX>"
+        runBlocking { mailbox.setFavourite(contact.mailboxId, !contact.favourite) }
+        return contact.name + (if (contact.favourite) " is no longer a favourite." else " is now a favourite.")
     }
 
     private fun block(rest: String): String {
@@ -250,14 +259,17 @@ class Commands(private val node: DesktopNode) {
         }.joinToString("\n")
     }
 
-    private fun contacts(): String {
+    private fun contacts(search: String): String {
         val all = contactList()
         if (all.isEmpty()) {
             return "No contacts yet. Nodes exchange keys when they meet, or paste a code with: add <code>"
         }
-        return all.mapIndexed { i, c ->
-            pad((i + 1).toString() + ".", 4) + pad(Identity.shortCodeFor(c.mailboxId), 10) +
-                pad(c.name, 24) + (if (c.isHub) "hub  " else "") + when {
+        // Numbered as in the whole list, which is what the other commands count along.
+        val found = if (search.isBlank()) all else People.search(all, search)
+        if (found.isEmpty()) return "Nobody by that name."
+        return found.map { c ->
+            pad((all.indexOf(c) + 1).toString() + ".", 4) + pad(Identity.shortCodeFor(c.mailboxId), 10) +
+                pad((if (c.favourite) "* " else "") + c.name, 26) + (if (c.isHub) "hub  " else "") + when {
                     c.clubSigned -> "registered in person"
                     c.confirmed -> ""
                     else -> "met nearby, not confirmed"

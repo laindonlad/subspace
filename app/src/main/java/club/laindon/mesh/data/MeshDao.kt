@@ -158,6 +158,12 @@ interface RecordDao : RecordStore {
     override suspend fun carriedBetween(from: String, to: String): List<String>
 
     @Query(
+        """SELECT text FROM records WHERE from_mb = :from AND kind = 'keyreg' AND verified = 1
+             ORDER BY created DESC LIMIT 1"""
+    )
+    override suspend fun announcedName(from: String): String?
+
+    @Query(
         """SELECT * FROM records WHERE from_mb = :me AND origin = 'self' AND kind = :kind
              AND expires > :now ORDER BY created DESC"""
     )
@@ -271,6 +277,12 @@ interface ContactDao : ContactStore {
 
     @Query("DELETE FROM contacts WHERE mailboxId = :mailboxId")
     override suspend fun delete(mailboxId: String)
+
+    @Query("UPDATE contacts SET favourite = :on WHERE mailboxId = :mailboxId")
+    override suspend fun setFavourite(mailboxId: String, on: Boolean)
+
+    @Query("UPDATE contacts SET lastSeen = :at WHERE mailboxId = :mailboxId AND lastSeen < :at")
+    override suspend fun noteSeen(mailboxId: String, at: Long)
 
     @Upsert
     override suspend fun block(blocked: Blocked)

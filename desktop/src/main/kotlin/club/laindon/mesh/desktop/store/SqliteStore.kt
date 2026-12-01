@@ -103,7 +103,9 @@ class SqliteStore(databaseFile: File) {
                      confirmed INTEGER NOT NULL DEFAULT 0,
                      isHub INTEGER NOT NULL DEFAULT 0,
                      lastMet INTEGER NOT NULL DEFAULT 0,
-                     homeHubAt INTEGER NOT NULL DEFAULT 0
+                     homeHubAt INTEGER NOT NULL DEFAULT 0,
+                     favourite INTEGER NOT NULL DEFAULT 0,
+                     lastSeen INTEGER NOT NULL DEFAULT 0
                    )"""
             )
             // The phone's MeshDb migration 1 to 2, for a database made before this column existed.
@@ -141,6 +143,14 @@ class SqliteStore(databaseFile: File) {
             }
             // And its migration 7 to 8.
             if (has("contacts", "place")) statement.execute("ALTER TABLE contacts DROP COLUMN place")
+            // And its migration 8 to 9.
+            if (!has("contacts", "favourite")) {
+                statement.execute("ALTER TABLE contacts ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!has("contacts", "lastSeen")) {
+                statement.execute("ALTER TABLE contacts ADD COLUMN lastSeen INTEGER NOT NULL DEFAULT 0")
+                statement.execute("UPDATE contacts SET lastSeen = strftime('%s', 'now', 'start of day') * 1000")
+            }
             statement.execute(
                 "CREATE TABLE IF NOT EXISTS stubs (id TEXT NOT NULL PRIMARY KEY, until INTEGER NOT NULL)"
             )
@@ -454,6 +464,14 @@ class SqliteStore(databaseFile: File) {
             ) { it.strings() }
         }
 
+        override suspend fun announcedName(from: String): String? = read {
+            query(
+                """SELECT "text" FROM records WHERE from_mb = ? AND kind = 'keyreg' AND verified = 1
+                   ORDER BY created DESC LIMIT 1""",
+                from,
+            ) { if (it.next()) it.getString(1) else null }
+        }
+
         override suspend fun ownOfKind(me: String, kind: String, now: Long): List<MeshRecord> = read {
             query(
                 """SELECT * FROM records WHERE from_mb = ? AND origin = 'self' AND kind = ?
@@ -544,8 +562,8 @@ class SqliteStore(databaseFile: File) {
                 db.prepareStatement(
                     """INSERT INTO contacts
                          (mailboxId, name, signPublic, boxPublic, homeHub, clubSigned, addedAt, confirmed,
-                          isHub, lastMet, homeHubAt)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                          isHub, lastMet, homeHubAt, favourite, lastSeen)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(mailboxId) DO UPDATE SET
                          name = excluded.name,
                          signPublic = excluded.signPublic,
@@ -555,7 +573,9 @@ class SqliteStore(databaseFile: File) {
                          confirmed = excluded.confirmed,
                          isHub = excluded.isHub,
                          lastMet = excluded.lastMet,
-                         homeHubAt = excluded.homeHubAt"""
+                         homeHubAt = excluded.homeHubAt,
+                         favourite = excluded.favourite,
+                         lastSeen = excluded.lastSeen"""
                 ).use { s ->
                     s.setString(1, contact.mailboxId)
                     s.setString(2, contact.name)
@@ -568,6 +588,8 @@ class SqliteStore(databaseFile: File) {
                     s.setInt(9, if (contact.isHub) 1 else 0)
                     s.setLong(10, contact.lastMet)
                     s.setLong(11, contact.homeHubAt)
+                    s.setInt(12, if (contact.favourite) 1 else 0)
+                    s.setLong(13, contact.lastSeen)
                     s.executeUpdate()
                 }
             }
@@ -589,6 +611,14 @@ class SqliteStore(databaseFile: File) {
 
         override suspend fun delete(mailboxId: String) {
             write { update("DELETE FROM contacts WHERE mailboxId = ?", mailboxId) }
+        }
+
+        override suspend fun setFavourite(mailboxId: String, on: Boolean) {
+            write { update("UPDATE contacts SET favourite = ? WHERE mailboxId = ?", on, mailboxId) }
+        }
+
+        override suspend fun noteSeen(mailboxId: String, at: Long) {
+            write { update("UPDATE contacts SET lastSeen = ? WHERE mailboxId = ? AND lastSeen < ?", at, mailboxId, at) }
         }
 
         override suspend fun block(blocked: Blocked) {
@@ -761,6 +791,8 @@ class SqliteStore(databaseFile: File) {
                     isHub = getInt("isHub") != 0,
                     lastMet = getLong("lastMet"),
                     homeHubAt = getLong("homeHubAt"),
+                    favourite = getInt("favourite") != 0,
+                    lastSeen = getLong("lastSeen"),
                 )
             )
         }

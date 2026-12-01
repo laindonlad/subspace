@@ -181,6 +181,15 @@ class DesktopNode(dataDirectory: File) {
         state.setRunning(false)
     }
 
+    /** For a setting the radios read only when they start. @return false if they were not running. */
+    @Synchronized
+    fun restart(): Boolean {
+        if (transport == null) return false
+        stop()
+        start()
+        return true
+    }
+
     /** Stop everything and let the process end. Called from both UIs and the shutdown hook. */
     fun shutdown() {
         stop()

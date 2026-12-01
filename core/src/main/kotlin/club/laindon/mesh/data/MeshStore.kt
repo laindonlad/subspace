@@ -91,6 +91,9 @@ interface RecordStore {
     /** Mail between two other people that this device is holding. */
     suspend fun carriedBetween(from: String, to: String): List<String>
 
+    /** The name in the newest key announcement held from this person. */
+    suspend fun announcedName(from: String): String?
+
     /** What this device itself wrote, of one kind, newest first. */
     suspend fun ownOfKind(me: String, kind: String, now: Long): List<MeshRecord>
 
@@ -158,6 +161,10 @@ interface ContactStore {
     suspend fun allNow(): List<Contact>
     suspend fun byId(mailboxId: String): Contact?
     suspend fun delete(mailboxId: String)
+
+    // Each changes one column, so that neither undoes a change made elsewhere at the same moment.
+    suspend fun setFavourite(mailboxId: String, on: Boolean)
+    suspend fun noteSeen(mailboxId: String, at: Long)
 
     // ---- the block list ----
 

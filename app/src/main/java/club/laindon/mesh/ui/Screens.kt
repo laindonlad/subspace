@@ -29,12 +29,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,11 +65,13 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import club.laindon.mesh.art.About
 import club.laindon.mesh.art.Art
 import club.laindon.mesh.core.Mailbox
+import club.laindon.mesh.core.People
 import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
@@ -209,11 +214,16 @@ private fun MessageCard(
 
 @Composable
 fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modifier) {
-    val everyone by vm.contacts.collectAsStateWithLifecycle()
+    val people by vm.people.collectAsStateWithLifecycle()
     val blocked by vm.blocked.collectAsStateWithLifecycle()
-    val contacts = everyone.filter { c -> blocked.none { it.mailboxId == c.mailboxId } }
+    val contacts = people.filter { c -> blocked.none { it.mailboxId == c.mailboxId } }
+    var search by remember { mutableStateOf("") }
+    var everyone by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Contact?>(null) }
     val selected = picked?.takeIf { p -> blocked.none { it.mailboxId == p.mailboxId } }
+    val offered = remember(contacts, search, everyone, selected) {
+        People.offer(contacts, search, everyone, selected?.mailboxId)
+    }
     var text by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     val context = LocalContext.current
@@ -236,9 +246,33 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
                         "every phone you meet announces its key.",
                 )
             }
+        } else {
+            item(key = "search") {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    label = { Text("Search by name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                )
+                val about = when {
+                    search.isNotBlank() && People.search(contacts, search).isEmpty() -> "Nobody by that name."
+                    search.isBlank() && contacts.none { it.favourite } ->
+                        if (vm.isHub) FAVOURITE_NOTE_HUB else FAVOURITE_NOTE
+                    else -> null
+                }
+                if (about != null) Text(
+                    about,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
         }
 
-        items(contacts, key = { it.mailboxId }) { contact ->
+        items(offered, key = { it.mailboxId }) { contact ->
             val chosen = selected?.mailboxId == contact.mailboxId
             val scheme = MaterialTheme.colorScheme
             Panel(
@@ -246,13 +280,20 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
                     .fillMaxWidth()
                     .padding(vertical = 4.dp)
                     .semantics { this.selected = chosen }
-                    .clickable { picked = contact },
+                    .clickable {
+                        picked = contact
+                        search = ""
+                        everyone = false
+                    },
                 outline = if (chosen) scheme.primary else scheme.outlineVariant,
             ) {
-                Row(Modifier.padding(12.dp)) {
+                Row(
+                    Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Avatar(contact.mailboxId, contact.name, contact.trusted, contact.isHub)
                     Spacer(Modifier.width(12.dp))
-                    Column {
+                    Column(Modifier.weight(1f)) {
                         Text(
                             contact.name,
                             style = MaterialTheme.typography.bodyLarge,
@@ -266,6 +307,17 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconToggleButton(
+                        checked = contact.favourite,
+                        onCheckedChange = { vm.favourite(contact, it) },
+                        modifier = Modifier.semantics { contentDescription = "Favourite " + contact.name },
+                    ) {
+                        Glyph(
+                            if (contact.favourite) Art.STARRED else Art.STAR,
+                            size = 24.dp,
+                            tint = if (contact.favourite) scheme.primary else scheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -289,6 +341,14 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
                             Labelled(Art.TICK, "It matches")
                         }
                     }
+                }
+            }
+        }
+
+        if (search.isBlank() && contacts.isNotEmpty() && !People.fewEnough(contacts)) {
+            item {
+                TextButton(onClick = { everyone = !everyone }) {
+                    Labelled(Art.PEOPLE, if (everyone) "Show fewer" else "Show everyone (" + contacts.size + ")")
                 }
             }
         }
@@ -601,11 +661,10 @@ fun MeScreen(
     val contacts by vm.contacts.collectAsStateWithLifecycle()
     val blocked by vm.blocked.collectAsStateWithLifecycle()
 
-    var name by remember { mutableStateOf(vm.displayName) }
     var hub by remember { mutableStateOf(vm.isHub) }
     var btLink by remember { mutableStateOf(vm.bluetoothLink) }
 
-    val code = remember(name) { vm.contactCode() }
+    val code = remember(vm.displayName) { vm.contactCode() }
     val qr = remember(code) { Qr.bitmap(code, 560) }
 
     LazyColumn(modifier.padding(horizontal = 16.dp)) {
@@ -663,20 +722,7 @@ fun MeScreen(
 
         item {
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
-            OutlinedTextField(
-                value = name,
-                onValueChange = {
-                    name = it.take(24)
-                    vm.displayName = name
-                },
-                label = { Text("Name others see") },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                "Changing this takes effect at the next service restart.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            NameBox(vm, running)
         }
 
         item {
@@ -912,6 +958,49 @@ fun MeScreen(
         }
 
         item { Spacer(Modifier.height(32.dp)) }
+    }
+}
+
+/** Saved by a button, not as it is typed: half a name must not go out to everyone. */
+@Composable
+private fun NameBox(vm: MeshViewModel, running: Boolean) {
+    var asking by remember { mutableStateOf(false) }
+    val changed = vm.nameChanged
+    OutlinedTextField(
+        value = vm.nameDraft,
+        onValueChange = { vm.nameDraft = it.take(Mailbox.MAX_NAME) },
+        label = { Text("Name others see") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { if (changed) asking = true else defaultKeyboardAction(ImeAction.Done) }),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Text(
+        when {
+            changed -> NAME_UNSAVED
+            vm.displayName.isBlank() -> NAME_NONE
+            else -> NAME_SAVED
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (changed || vm.displayName.isBlank()) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+    if (changed) {
+        Button(onClick = { asking = true }, modifier = Modifier.padding(top = 8.dp)) {
+            Labelled(Art.TICK, "Save name")
+        }
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            icon = { Glyph(Art.PERSON, size = 28.dp) },
+            text = { Text(if (running) NAME_RESTARTS else NAME_QUESTION) },
+            confirmButton = {
+                TextButton(onClick = { asking = false; vm.saveName() }) { Text("Save name") }
+            },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -1187,6 +1276,21 @@ private fun StatusStrip(vm: MeshViewModel) {
         }
     }
 }
+
+private const val FAVOURITE_NOTE =
+    "Press the star beside someone to keep them here. Anyone not seen for " + People.DROP_DAYS +
+        " days is left off, unless you have starred or confirmed them."
+private const val FAVOURITE_NOTE_HUB =
+    "Press the star beside someone to keep them here. A hub keeps no note of who it meets, so nobody " +
+        "is left off."
+
+private const val NAME_QUESTION = "Save this name? It is announced to people nearby when the mesh is next started."
+private const val NAME_RESTARTS =
+    "Save this name and restart the mesh? It is announced to people nearby at once. The mesh is off " +
+        "for a few seconds, and anything being exchanged is finished at the next meeting."
+private const val NAME_UNSAVED = "Not saved yet. Nobody sees this name until you save it."
+private const val NAME_NONE = "You have no name yet, so other people see only your code."
+private const val NAME_SAVED = "This is the name people see. Anyone who has confirmed you keeps the name they know."
 
 private const val COPIES_NOTE =
     "How many copies of each message you write can be handed from phone to phone. More can arrive " +

@@ -23,10 +23,17 @@ data class Contact(
     @ColumnInfo(defaultValue = "0") val confirmed: Boolean = false,
     /** True for a hub, by its own word. */
     @ColumnInfo(defaultValue = "0") val isHub: Boolean = false,
-    /** When this phone last met this hub. Never kept for people, and never transmitted. */
+    /** When this phone last met this hub. Kept to the day for people, see [lastSeen]. Never transmitted. */
     @ColumnInfo(defaultValue = "0") val lastMet: Long = 0,
     /** When [homeHub] was declared, so that an old declaration cannot replace a newer one. */
     @ColumnInfo(defaultValue = "0") val homeHubAt: Long = 0,
+    /** Starred by the owner, to be offered first when writing. It proves nothing. Never transmitted. */
+    @ColumnInfo(defaultValue = "0") val favourite: Boolean = false,
+    /**
+     * The day this person was last met or heard from, as that day's midnight: all that is needed to
+     * leave somebody long gone off the Write screen. Never kept by a hub, and never transmitted.
+     */
+    @ColumnInfo(defaultValue = "0") val lastSeen: Long = 0,
 ) {
     /** Someone vouches for the name as well as the keys: the owner of this device, or the registrar. */
     val trusted: Boolean get() = confirmed || clubSigned
@@ -36,6 +43,7 @@ data class Contact(
     override fun equals(other: Any?): Boolean = other is Contact &&
         other.mailboxId == mailboxId && other.name == name && other.homeHub == homeHub &&
         other.clubSigned == clubSigned && other.confirmed == confirmed && other.isHub == isHub &&
-        other.lastMet == lastMet && other.homeHubAt == homeHubAt
+        other.lastMet == lastMet && other.homeHubAt == homeHubAt &&
+        other.favourite == favourite && other.lastSeen == lastSeen
     override fun hashCode(): Int = mailboxId.hashCode()
 }

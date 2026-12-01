@@ -11,7 +11,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         MeshRecord::class, Contact::class, Stub::class, Handed::class, Blocked::class, Refused::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class MeshDb : RoomDatabase() {
@@ -98,13 +98,22 @@ abstract class MeshDb : RoomDatabase() {
             }
         }
 
+        /** Everyone already known counts as seen today, or the update itself would empty the list. */
+        private val ADD_FAVOURITE = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE contacts ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE contacts ADD COLUMN lastSeen INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE contacts SET lastSeen = strftime('%s', 'now', 'start of day') * 1000")
+            }
+        }
+
         @Volatile
         private var instance: MeshDb? = null
 
         fun of(context: Context): MeshDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext, MeshDb::class.java, "mesh.db",
-            ).addMigrations(ADD_CONFIRMED, ADD_DELETED_AT, ADD_ROUTING, ADD_BLOCKED, ADD_REFUSED, ADD_SHARES, DROP_PLACE)
+            ).addMigrations(ADD_CONFIRMED, ADD_DELETED_AT, ADD_ROUTING, ADD_BLOCKED, ADD_REFUSED, ADD_SHARES, DROP_PLACE, ADD_FAVOURITE)
                 .fallbackToDestructiveMigration().build().also { instance = it }
         }
     }
