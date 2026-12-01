@@ -108,17 +108,7 @@ class MeshTest {
             override fun send(peerId: String, frame: ByteArray) {
                 if (frame.size > Wire.MAX_FRAME_BYTES) { tooBig++; return }
                 onFrame(frame)
-                // To the first side, the second looks like a version that does not know filters,
-                // or one from a build that has not been published yet.
-                var text = String(frame)
-                if (mine == 1) {
-                    if (oldB) text = text.replace("\"v\":3", "\"v\":2")
-                    if (aheadB != 0) {
-                        text = text.replace("\"app\":" + Version.CODE, "\"app\":" + (Version.CODE + aheadB))
-                    }
-                }
-                val sent = if (text == String(frame)) frame else text.toByteArray()
-                runCatching { wires[mine].execute { up.await(); if (open.get()) ends[1 - mine]!!.onFrame("x", sent) } }
+                runCatching { wires[mine].execute { up.await(); if (open.get()) ends[1 - mine]!!.onFrame("x", frame) } }
             }
             // Harsh on purpose: whatever is still on its way is lost, as with Nearby.
             override fun disconnect(peerId: String) {
@@ -128,7 +118,12 @@ class MeshTest {
             }
         }
         listOf(a, b).forEachIndexed { i, n ->
-            ends[i] = SyncEngine(n.mailbox, side(i), scope).also { it.iAmHub = n.settings.isHub }
+            // The second can be a version that does not know filters, or one not published yet.
+            ends[i] = SyncEngine(
+                n.mailbox, side(i), scope,
+                revision = if (i == 1 && oldB) 2 else Wire.REVISION,
+                build = Version.CODE + (if (i == 1) aheadB else 0),
+            ).also { it.iAmHub = n.settings.isHub }
         }
         listOf(a to b, b to a).forEachIndexed { i, (_, peer) ->
             ends[i]!!.onPeerConnected(Transport.Peer("x", "", peer.settings.isHub, ""))
@@ -735,11 +730,10 @@ class MeshTest {
             val o = JSONObject(String(f))
             if (o.getString("t") == Wire.T_HAVE) if (o.has("ids")) lists += 1 else filters += 1
         }
-        assertEquals(1 to 1, lists to filters)
+        assertEquals(2 to 0, lists to filters)
         assertTrue(old.holds(mail.id) && ann.holds(reply.id))
-        var bytes = 0
-        meet(ann, Node("new")) { f -> if (String(f).contains("\"t\":\"have\"")) bytes += f.size }
-        assertTrue(bytes < 2500, "$bytes")
+        val bytes = Wire.have(HeldFilter.of(ann.mailbox.heldIds(), ByteArray(32))).size
+        assertTrue(bytes < 1250, "$bytes")
     }
 
     @Test
@@ -761,7 +755,7 @@ class MeshTest {
         val ann = Node("ann")
         var said = 0
         meet(ann, Node("bob")) { f ->
-            val o = JSONObject(String(f))
+            val o = Wire.parse(f) ?: return@meet // sealed
             if (o.getString("t") == Wire.T_HELLO) {
                 assertEquals(Version.CODE, Wire.appFrom(o))
                 said += 1

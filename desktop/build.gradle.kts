@@ -24,7 +24,7 @@ dependencies {
 
     // :core declares org.json compileOnly because Android ships it in the platform. Off Android,
     // somebody has to supply it, and that somebody is here.
-    implementation("org.json:json:20240303")
+    implementation("org.json:json:20260814")
 
     // The store. Pure-Java SQLite with the native library bundled per platform, so there is
     // nothing to install on the hub machine.

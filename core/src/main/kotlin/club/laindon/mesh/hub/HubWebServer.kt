@@ -2,7 +2,6 @@ package club.laindon.mesh.hub
 
 import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.core.Rooms
-import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.proto.Wire
 import club.laindon.mesh.update.Updates
 import fi.iki.elonen.NanoHTTPD
@@ -38,8 +37,26 @@ class HubWebServer(
 
     private val stamp = SimpleDateFormat("d MMM, HH:mm", Locale.UK)
 
-    /** Posts lately, by address, and by everyone together under "". */
-    private val posts = HashMap<String, ArrayDeque<Long>>()
+    /** Every request has a thread of its own, and a SimpleDateFormat is for one at a time. */
+    private fun stampOf(date: Date): String = synchronized(stamp) { stamp.format(date) }
+
+    private val posts = Limit(POSTS_EACH, POSTS_ALL)
+    private val lookups = Limit(LOOKUPS_EACH, LOOKUPS_ALL)
+
+    /** So many in [WINDOW_MS] from one address, and so many from everyone, who are kept under "". */
+    private class Limit(private val each: Int, private val all: Int) {
+        private val lately = HashMap<String, ArrayDeque<Long>>()
+
+        @Synchronized
+        fun allows(address: String): Boolean {
+            val now = System.currentTimeMillis()
+            lately.values.forEach { while (it.isNotEmpty() && it.first() <= now - WINDOW_MS) it.removeFirst() }
+            lately.values.removeAll { it.isEmpty() }
+            if ((lately[address]?.size ?: 0) >= each || (lately[""]?.size ?: 0) >= all) return false
+            listOf(address, "").forEach { lately.getOrPut(it) { ArrayDeque() }.addLast(now) }
+            return true
+        }
+    }
 
     init {
         // NanoHTTPD gives every connection a thread for as long as it likes to stay.
@@ -61,7 +78,9 @@ class HubWebServer(
                 session.parameters["q"]?.firstOrNull().orEmpty().trim().take(100),
                 re = session.parameters["re"]?.firstOrNull(),
             )
-            session.uri == "/m" -> lookup(session.parameters["code"]?.firstOrNull().orEmpty())
+            session.uri == "/m" -> lookup(
+                session.parameters["code"]?.firstOrNull().orEmpty(), session.remoteIpAddress.orEmpty(),
+            )
             session.uri == "/app" -> appPage()
             session.uri == "/" + AppDownload.FILE -> appFile()
             else -> newFixedLengthResponse(
@@ -93,7 +112,8 @@ class HubWebServer(
             room, message = "Too long - keep it under $MAX_NOTICE_CHARS characters.", re = re,
         )
 
-        if (!mayPost(session.remoteIpAddress.orEmpty())) return room(
+        // Each post is signed by the hub and goes to every phone, and nobody has to say who they are.
+        if (!posts.allows(session.remoteIpAddress.orEmpty())) return room(
             room, message = "Too many posts just now. Wait a few minutes and try again.", re = re,
         )
 
@@ -106,21 +126,11 @@ class HubWebServer(
     private fun refuse(status: Response.Status, why: String): Response =
         newFixedLengthResponse(status, MIME_PLAINTEXT, why).apply { closeConnection(true) }
 
-    /** Each post is signed by the hub and goes to every phone, and nobody has to say who they are. */
-    private fun mayPost(address: String): Boolean = synchronized(posts) {
-        val now = System.currentTimeMillis()
-        posts.values.forEach { while (it.isNotEmpty() && it.first() <= now - POST_WINDOW_MS) it.removeFirst() }
-        posts.values.removeAll { it.isEmpty() }
-        if ((posts[address]?.size ?: 0) >= POSTS_EACH || (posts[""]?.size ?: 0) >= POSTS_ALL) return false
-        listOf(address, "").forEach { posts.getOrPut(it) { ArrayDeque() }.addLast(now) }
-        true
-    }
-
     /** The rooms, to choose one. */
     private fun board(message: String? = null): Response {
         val rooms = Rooms.list(runBlocking { mailbox.noticesNow() }, mailbox.addedRooms)
         val rows = rooms.joinToString("") {
-            val latest = it.latest?.let { at -> ", latest " + stamp.format(Date(at)) } ?: ""
+            val latest = it.latest?.let { at -> ", latest " + stampOf(Date(at)) } ?: ""
             "<li><a href=\"/room?room=" + URLEncoder.encode(it.name, "UTF-8") + "\">" + esc(it.name) + "</a>" +
                 "<span class=when>" + esc(noticeCount(it.count) + latest) + "</span></li>"
         }.let { "<ul class=board>" + it + "</ul>" }
@@ -232,7 +242,7 @@ class HubWebServer(
                     (item.answers(search.isNotEmpty())?.let { "  -  $it" } ?: "")
                 val level = if (search.isEmpty()) item.level else 0
                 "<li class=l" + level + "><span class=when>" +
-                    esc(stamp.format(Date(item.record.created)) + about) + "</span>" +
+                    esc(stampOf(Date(item.record.created)) + about) + "</span>" +
                     "<span class=body>" + esc(item.post.text) + "</span>" +
                     (if (item.canReply) "<a class=reply href=\"" + here + "&amp;re=" + item.record.id + "#post\">Reply</a>" else "") +
                     "</li>"
@@ -273,26 +283,21 @@ class HubWebServer(
         )
     }
 
-    private fun lookup(rawCode: String): Response {
+    /**
+     * Only ever a number, and the same answer for a code nobody has as for one with nothing waiting: there
+     * are few enough codes to try them all, which must not add up to a list of who is here.
+     */
+    private fun lookup(rawCode: String, address: String): Response {
         val code = rawCode.trim().uppercase(Locale.UK)
         if (code.isBlank()) return board("Enter a mailbox code.")
 
-        val contact = runBlocking { mailbox.findByShortCode(code) }
-        val body = when {
-            contact == null ->
-                "<p>This hub does not know the code <strong>" + esc(code) + "</strong>. " +
-                    "Either nothing has arrived for it yet, or the code is wrong.</p>"
+        if (!lookups.allows(address)) return board("Too many checks just now. Wait a few minutes and try again.")
 
-            else -> {
-                val waiting = runBlocking { mailbox.waitingFor(contact.mailboxId) }
-                "<p><strong>" + esc(contact.name) + "</strong> (" +
-                    esc(Identity.shortCodeFor(contact.mailboxId)) + ")</p>" +
-                    "<p class=count>" + waiting + " message" + (if (waiting == 1) "" else "s") +
-                    " waiting</p>" +
-                    "<p>The hub cannot read them: they are encrypted to your key. Open the app " +
-                    "near this hub to collect them, or ask at the desk for an assisted mailbox.</p>"
-            }
-        }
+        val waiting = runBlocking { mailbox.waitingForCode(code) }
+        val body = "<p class=count>" + waiting + " message" + (if (waiting == 1) "" else "s") + " waiting</p>" +
+            "<p>The hub cannot read them: they are encrypted to your key. Open the app " +
+            "near this hub to collect them, or ask at the desk for an assisted mailbox.</p>" +
+            (if (waiting == 0) "<p class=note>If you expected some, check the code.</p>" else "")
         return html("<h1>Mailbox " + esc(code) + "</h1>" + body + "<p><a href=/>Back to the board</a></p>")
     }
 
@@ -359,10 +364,14 @@ class HubWebServer(
         const val MAX_POST_BYTES = 16L * 1024
         const val MAX_CONNECTIONS = 40
 
-        /** Posts in [POST_WINDOW_MS], from one address and from all of them. */
+        /** Posts in [WINDOW_MS], from one address and from all of them. */
         const val POSTS_EACH = 10
         const val POSTS_ALL = 60
-        const val POST_WINDOW_MS = 10 * 60_000L
+        const val WINDOW_MS = 10 * 60_000L
+
+        /** Checks for waiting post, the same. */
+        const val LOOKUPS_EACH = 10
+        const val LOOKUPS_ALL = 100
 
         /** On a network of this hub's own, rather than out on the internet. */
         fun isLocal(address: String?): Boolean {

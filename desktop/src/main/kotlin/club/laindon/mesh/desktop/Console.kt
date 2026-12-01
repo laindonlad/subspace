@@ -16,6 +16,10 @@ import kotlinx.coroutines.SupervisorJob
  */
 class Console(private val node: DesktopNode, private val commands: Commands) {
 
+    /** A message can hold the codes that move a terminal's cursor, change its title or clear it. */
+    private fun plain(text: String): String =
+        text.map { if (it.isISOControl() && it != '\n' && it != '\t') ' ' else it }.joinToString("")
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     fun run() {
@@ -30,7 +34,7 @@ class Console(private val node: DesktopNode, private val commands: Commands) {
         // drop(1) so the line already shown by status() above is not immediately repeated.
         node.state.status
             .drop(1)
-            .onEach { println("   * " + it) }
+            .onEach { println("   * " + plain(it)) }
             .launchIn(scope)
 
         while (true) {
@@ -38,7 +42,7 @@ class Console(private val node: DesktopNode, private val commands: Commands) {
             System.out.flush()
             val line = readlnOrNull() ?: break
             val result = commands.run(line) ?: break
-            if (result.isNotBlank()) println(result)
+            if (result.isNotBlank()) println(plain(result))
         }
 
         println("Stopping.")

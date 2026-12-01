@@ -22,6 +22,12 @@ class Identity private constructor(
 
     fun sign(message: ByteArray): ByteArray = CryptoBox.sign(message, signSecret)
 
+    /** The keys as they were made, for a copy kept somewhere safe. See [Companion.load]. */
+    fun export(): Map<String, String> = mapOf(
+        K_SIGN_SK to CryptoBox.b64(signSecret), K_SIGN_PK to CryptoBox.b64(signPublic),
+        K_BOX_SK to CryptoBox.b64(boxSecret), K_BOX_PK to CryptoBox.b64(boxPublic),
+    )
+
     fun open(sealedBox: ByteArray): ByteArray? = CryptoBox.open(sealedBox, boxSecret, boxPublic)
 
     /** The payload behind the QR code on the "My code" screen. */
@@ -64,6 +70,10 @@ class Identity private constructor(
                 )
             }
 
+            // Half an identity is a damaged one. Making another over the top would lose it for good.
+            check(listOf(signSk, signPk, boxSk, boxPk).all { it == null }) {
+                "Some of this device's keys are missing. Put back a copy of them before starting Subspace."
+            }
             val sign = CryptoBox.newSignKeys()
             val box = CryptoBox.newBoxKeys()
             store.putAll(

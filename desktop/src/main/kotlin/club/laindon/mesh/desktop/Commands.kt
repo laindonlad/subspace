@@ -9,6 +9,7 @@ import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.data.MeshRecord
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,6 +59,7 @@ class Commands(private val node: DesktopNode) {
         sweep                   expire old records and shed courier mail over the cap
         start | stop            the radios
         log [n]                 the last n events (default 20)
+        keys <file>             write a copy of this mailbox's secret keys, to keep safe
         quit                    stop the node and exit
     """.trimIndent()
 
@@ -99,6 +101,7 @@ class Commands(private val node: DesktopNode) {
                 "sweep" -> sweep()
                 "start" -> { node.start(); "Started." }
                 "stop" -> { node.stop(); "Stopped." }
+                "keys" -> keys(rest)
                 "log" -> log(rest.toIntOrNull() ?: 20)
                 "quit", "exit" -> null
                 else -> "I do not know \"" + verb + "\". Type help."
@@ -443,6 +446,19 @@ class Commands(private val node: DesktopNode) {
     private fun sweep(): String {
         val n = runBlocking { mailbox.sweep() }
         return if (n == 0) "Nothing to clear." else "Cleared " + n + " records."
+    }
+
+    /** The one copy that opens on another PC. Anyone who has it can read this mailbox and write as it. */
+    private fun keys(rest: String): String {
+        if (rest.isBlank()) return "keys <file to write>"
+        val to = File(rest)
+        if (to.exists()) return "There is already a file there."
+        to.writeText(
+            "# Subspace keys for " + mailbox.mailboxId + "\n# Put this in place of identity.properties to be " +
+                "this mailbox again. Anyone who has it is this mailbox.\n" +
+                mailbox.me.export().entries.joinToString("") { (k, v) -> "$k=$v\n" }
+        )
+        return "Written to " + to.absolutePath + ". Anyone who has that file can read your mail and write as you."
     }
 
     private fun log(count: Int): String {

@@ -61,7 +61,7 @@ class DesktopNode(dataDirectory: File) {
         records = store.records,
         contacts = store.contacts,
         prefs = settings,
-        me = Identity.load(FileSecretStore(files.identity)),
+        me = Identity.load(files.secrets()),
     )
 
     private var transport: Transport? = null
@@ -220,7 +220,7 @@ class DesktopNode(dataDirectory: File) {
         val clock = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.UK)
         MeshLog.sink = object : MeshLog.Sink {
             override fun log(level: Char, tag: String, message: String, error: Throwable?) {
-                val line = clock.format(Date()) + " " + level + "/" + tag + ": " + message
+                val line = synchronized(clock) { clock.format(Date()) } + " " + level + "/" + tag + ": " + message
                 logFile?.println(line)
                 logFile?.let { file -> error?.printStackTrace(file) }
                 if (level != 'D') state.event(tag + ": " + message)

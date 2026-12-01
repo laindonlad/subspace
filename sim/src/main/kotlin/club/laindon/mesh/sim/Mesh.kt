@@ -58,6 +58,8 @@ class Mesh(val scheme: Scheme, private val env: Env, seed: Long) {
     class Copy(val rec: Rec, val own: Boolean, var via: Int, var budget: Int) {
         var reached = Routes.NOWHERE
         var reachedAt = -1e12
+        /** When this device got it. */
+        var since = 0.0
         var delivered = false
         val peers = ArrayList<Int>(2)
         val times = ArrayList<Double>(2)
@@ -147,7 +149,7 @@ class Mesh(val scheme: Scheme, private val env: Env, seed: Long) {
         recs += r
         while (letterRec.size <= l.index) { letterRec += -1; hops += ArrayList<Hop>(); deliveredAt += -1.0 }
         letterRec[l.index] = r.id
-        boxes[l.from].add(Copy(r, true, -1, SHARES))
+        boxes[l.from].add(Copy(r, true, -1, SHARES).also { it.since = env.now })
         if (!l.notice) mail++
         wake(l.from)
     }
@@ -349,7 +351,7 @@ class Mesh(val scheme: Scheme, private val env: Env, seed: Long) {
         }
         from(a, b)
         from(b, a)
-        told.forEach { (c, band, at) -> c.reach(band, at, env.now - DAY) }
+        told.forEach { (c, band, at) -> if (env.now - c.since <= 2 * DAY) c.reach(band, at, env.now - DAY) }
     }
 
     // ---- what arrives ----------------------------------------------------------
@@ -363,7 +365,7 @@ class Mesh(val scheme: Scheme, private val env: Env, seed: Long) {
             box.has.set(r.id) // somebody has already delivered it
             return false
         }
-        box.add(Copy(r, false, item.via, item.share.coerceIn(1, Mailbox.MAX_SHARES / 2)))
+        box.add(Copy(r, false, item.via, item.share.coerceIn(1, Mailbox.MAX_SHARES / 2)).also { it.since = env.now })
         when (r.what) {
             What.MAIL -> {
                 hop(r, from, me)
@@ -374,7 +376,7 @@ class Mesh(val scheme: Scheme, private val env: Env, seed: Long) {
                     val receipt = Rec(recs.size, What.RECEIPT, me, r.from, r.id, RECEIPT_BYTES, r.letter)
                     recs += receipt
                     r.receipt = receipt.id
-                    box.add(Copy(receipt, true, -1, SHARES))
+                    box.add(Copy(receipt, true, -1, SHARES).also { it.since = env.now })
                 } else {
                     return true
                 }

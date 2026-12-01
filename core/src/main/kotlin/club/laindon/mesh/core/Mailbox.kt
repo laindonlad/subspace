@@ -10,6 +10,7 @@ import club.laindon.mesh.data.ContactStore
 import club.laindon.mesh.data.MeshRecord
 import club.laindon.mesh.data.RecordStore
 import club.laindon.mesh.data.Refused
+import club.laindon.mesh.proto.Bound
 import club.laindon.mesh.proto.Held
 import club.laindon.mesh.proto.Wire
 import club.laindon.mesh.util.MeshLog
@@ -94,7 +95,7 @@ class Mailbox(
         if (contacts.isBlocked(to.mailboxId)) {
             return Result.failure(IllegalStateException("You have blocked " + to.name + ". Unblock them first."))
         }
-        val sealed = sealTo(to, text.toByteArray(Charsets.UTF_8)) ?: return Result.failure(
+        val sealed = sealTo(to, Bound.add(text, mailboxId).toByteArray(Charsets.UTF_8)) ?: return Result.failure(
             IllegalStateException("The key held for " + to.name + " does not work. Meet them again, or add their code.")
         )
         if (sealed.size > Wire.MAX_BODY_BYTES) {
@@ -394,9 +395,9 @@ class Mailbox(
     }
 
     private fun signed(to: String, kind: String, body: ByteArray, ttlMillis: Long): MeshRecord {
-        val id = CryptoBox.hex(CryptoBox.randomBytes(16))
         val created = System.currentTimeMillis()
         val expires = created + ttlMillis
+        val id = Wire.idFor(to, mailboxId, created, expires, kind, body)
         val sig = me.sign(Wire.canonicalBytes(id, to, mailboxId, created, expires, kind, body))
         return MeshRecord(
             id = id, to = to, from = mailboxId,
@@ -467,7 +468,13 @@ class Mailbox(
         )
 
         if (mine && incoming.kind == MeshRecord.KIND_MAIL) {
-            me.open(incoming.body)?.let { stored = stored.copy(text = String(it, Charsets.UTF_8)) }
+            me.open(incoming.body)?.let {
+                // Somebody else's envelope, with the name on the outside changed: see [Bound]. Where a
+                // person collects is not a message either, and its envelope must not be read out as one.
+                val text = Bound.read(String(it, Charsets.UTF_8), incoming.from)
+                if (text == null || Wire.homeHubFrom(it) != null) return Ingest.REJECTED
+                stored = stored.copy(text = text)
+            }
         }
 
         // No receipt: someone blocked is told nothing. Our own stub is enough to stop it being sent
@@ -796,6 +803,12 @@ class Mailbox(
         contacts.put(c.copy(signPublic = signPublic, boxPublic = boxPublic))
     }
 
+    /** It answered our challenge, so from now on it always has to. */
+    suspend fun proved(mailboxId: String) {
+        val c = contacts.byId(mailboxId) ?: return
+        if (!c.proven) contacts.put(c.copy(proven = true))
+    }
+
     /** A peer has proved who it is. Hubs do not keep a record of who visited. */
     suspend fun met(mailboxId: String, isHub: Boolean) {
         val c = contacts.byId(mailboxId) ?: return
@@ -852,14 +865,22 @@ class Mailbox(
     suspend fun contact(mailboxId: String): Contact? = contacts.byId(mailboxId)
 
     /**
-     * Find someone by the short code they would read out loud. Codes are 20 bits, so a clash is
-     * possible in a big directory; the hub web page uses this for a "post waiting" count only,
-     * never for routing.
+     * Find someone by the short code they would read out loud. Codes are 20 bits, so anyone can make an
+     * address with somebody else's. One the owner has confirmed comes first; otherwise a code that
+     * means two people means nobody.
      */
     suspend fun findByShortCode(code: String): Contact? {
-        val wanted = code.trim().uppercase()
-        return contacts.allNow().firstOrNull { Identity.shortCodeFor(it.mailboxId) == wanted }
+        val found = allWithCode(code)
+        return found.singleOrNull { it.trusted } ?: found.singleOrNull()
     }
+
+    private suspend fun allWithCode(code: String): List<Contact> {
+        val wanted = code.trim().uppercase()
+        return contacts.allNow().filter { Identity.shortCodeFor(it.mailboxId) == wanted }
+    }
+
+    /** Messages waiting for whoever has this code. Nothing is said about whether anybody does. */
+    suspend fun waitingForCode(code: String): Int = allWithCode(code).sumOf { waitingFor(it.mailboxId) }
 
     // ---- what a peer should get -----------------------------------------
 
@@ -1024,6 +1045,10 @@ class Mailbox(
         val now = System.currentTimeMillis()
         entries.forEach { (id, e) ->
             val at = now - TimeUnit.MINUTES.toMillis(e.second.toLong())
+            // Believed for two days from when this device got it, or somebody saying it over and over
+            // could hold a message back for as long as it lasts.
+            val since = records.byId(id)?.receivedAt ?: return@forEach
+            if (now - since > HEARSAY_MS) return@forEach
             if (e.first < Routes.UNKNOWN && now - at <= PROGRESS_LASTS_MS) {
                 records.noteReached(id, e.first, at, now - PROGRESS_LASTS_MS)
             }
@@ -1118,6 +1143,9 @@ class Mailbox(
 
         /** How long a part delivery holds others back before they try again. */
         private val PROGRESS_LASTS_MS = TimeUnit.DAYS.toMillis(1)
+
+        /** How long what others say of a copy they cannot show us counts for. */
+        private val HEARSAY_MS = TimeUnit.DAYS.toMillis(2)
 
         /**
          * How far ahead of this build a peer's claim is still believable. An unsigned field, so

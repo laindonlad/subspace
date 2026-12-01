@@ -48,7 +48,7 @@ dependencies {
 
     // Ed25519 signatures + X25519/ChaCha20-Poly1305 sealed boxes. Pure Java, no JNI, which is
     // what makes one copy of the crypto work on a phone and a PC alike.
-    api("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    api("org.bouncycastle:bcprov-jdk18on:1.87")
 
     // The hub noticeboard page. Plain JVM, so the desktop node serves the same page the hub
     // phone does, on the same port, from the same code.
@@ -62,5 +62,5 @@ dependencies {
     // JSON for the wire format. compileOnly for the same kind of reason: Android ships org.json
     // in the platform, and bundling a second copy into the APK would shadow it confusingly.
     // Each platform supplies the implementation — see the :desktop module.
-    compileOnly("org.json:json:20240303")
+    compileOnly("org.json:json:20260814")
 }

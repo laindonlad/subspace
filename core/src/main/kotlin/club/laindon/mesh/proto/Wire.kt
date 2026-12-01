@@ -34,14 +34,23 @@ object Wire {
     const val T_PROGRESS = "prog"
     const val T_BYE = "bye"
 
+    // Added in revision 4, and sealed from there on.
+    const val T_PROOF = "proof"
+
     /**
      * Sent in hello. Below 2, or missing: no routing exchange, and no bye at the end. Below 3: what is
      * held is listed id by id, not as a [HeldFilter].
      */
-    const val REVISION = 3
+    const val REVISION = 4
 
     /** From this revision a peer understands a [HeldFilter]. */
     const val FILTERS = 3
+
+    /**
+     * From this one each side signs both hellos, the other's included, before anything else is said, and
+     * the rest of the meeting is encrypted. A hello on its own can be recorded and played to somebody else.
+     */
+    const val PROOF = 4
 
     /** Ids in one have frame: 35 bytes each, inside [MAX_FRAME_BYTES] with room to spare. */
     const val HAVE_PAGE = 800
@@ -131,6 +140,7 @@ object Wire {
      */
     fun wellFormed(r: MeshRecord): Boolean =
         isMailboxId(r.id) && isMailboxId(r.from) &&
+            (!r.id.startsWith(ID_MARK) || r.id == idFor(r.to, r.from, r.created, r.expires, r.kind, r.body)) &&
             (isMailboxId(r.to) || r.to == MeshRecord.BROADCAST) &&
             r.kind.length in 1..MAX_KIND && r.kind.all { it in 'a'..'z' } &&
             r.body.size <= MAX_BODY_BYTES && r.sig.size == SIG_BYTES &&
@@ -142,6 +152,20 @@ object Wire {
 
     /** A key announcement lasts a year, and nothing lasts longer. */
     private const val MAX_LIFE_MS = 366L * 24 * 60 * 60 * 1000
+
+    /**
+     * The id of something written now: a mark, then the hash of what it says. Ids used to be random, so
+     * anyone who had seen one could send something else under it first, and the real one was then taken
+     * for a copy. With the mark an id has to match. Without, it is from an older app. Frozen.
+     */
+    fun idFor(to: String, from: String, created: Long, expires: Long, kind: String, body: ByteArray): String =
+        ID_MARK + CryptoBox.hex(
+            CryptoBox.sha256(canonicalBytes("", to, from, created, expires, kind, body))
+        ).take(ID_LENGTH - ID_MARK.length)
+
+    /** A random id starts with this once in sixteen million. */
+    const val ID_MARK = "c0de1d"
+    private const val ID_LENGTH = 32
 
     // ---- refuse lists ---------------------------------------------------
 
@@ -224,10 +248,12 @@ object Wire {
     fun hello(
         mailbox: String, signPublic: ByteArray, boxPublic: ByteArray,
         isHub: Boolean, nonce: ByteArray, sig: ByteArray, since: Long, app: Int,
+        revision: Int = REVISION, meeting: ByteArray? = null,
     ): ByteArray = JSONObject().apply {
         put("t", T_HELLO)
         put("p", PROTOCOL)
-        put("v", REVISION)
+        put("v", revision)
+        meeting?.let { put("eph", CryptoBox.b64(it)) }
         put("mailbox", mailbox)
         put("signPk", CryptoBox.b64(signPublic))
         put("boxPk", CryptoBox.b64(boxPublic))
@@ -257,6 +283,28 @@ object Wire {
      * the liar nothing and buys it nothing either; `Mailbox.noteVersion` is where it is capped.
      */
     fun appFrom(json: JSONObject): Int = json.optInt("app", 0).coerceAtLeast(0)
+
+    /**
+     * A nonce from a device that proves itself. The nonce is the part of a hello that is signed, so this
+     * is how it says so where nobody can take it out: the same hello claiming an older revision is a fake.
+     */
+    fun newNonce(revision: Int): ByteArray =
+        (if (revision >= PROOF) NONCE_MARK else ByteArray(0)) + CryptoBox.randomBytes(16)
+
+    fun saysItProves(nonce: ByteArray): Boolean =
+        nonce.size > NONCE_MARK.size && nonce.copyOf(NONCE_MARK.size).contentEquals(NONCE_MARK)
+
+    private val NONCE_MARK = "proves/1".toByteArray()
+
+    /** Frozen: what a proof signs. [mine] and [theirs] are the SHA-256 of the two hellos as they were sent. */
+    fun proofBytes(from: String, to: String, mine: ByteArray, theirs: ByteArray): ByteArray =
+        ("proof/1\n" + from + "\n" + to + "\n" + CryptoBox.b64(mine) + "\n" + CryptoBox.b64(theirs))
+            .toByteArray(Charsets.UTF_8)
+
+    fun proof(sig: ByteArray): ByteArray = JSONObject().apply {
+        put("t", T_PROOF)
+        put("sig", CryptoBox.b64(sig))
+    }.toString().toByteArray()
 
     fun helloBytes(mailbox: String, nonce: ByteArray): ByteArray =
         ("hello/1\n" + mailbox + "\n" + CryptoBox.b64(nonce)).toByteArray(Charsets.UTF_8)

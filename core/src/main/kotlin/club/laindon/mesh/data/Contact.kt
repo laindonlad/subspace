@@ -40,6 +40,11 @@ data class Contact(
      * to call themselves a hub and be told what hubs are told. Local only, never transmitted.
      */
     @ColumnInfo(defaultValue = "0") val hubConfirmed: Boolean = false,
+    /**
+     * True once this device has answered our own challenge, see Wire.PROOF. From then on it always has
+     * to: a hello recorded when it ran an older app must not pass for it. Local only, never transmitted.
+     */
+    @ColumnInfo(defaultValue = "0") val proven: Boolean = false,
 ) {
     /** A hub the owner has vouched for as a hub: the only kind told who is blocked. */
     val trustedHub: Boolean get() = isHub && hubConfirmed && trusted
@@ -57,6 +62,7 @@ data class Contact(
         other.clubSigned == clubSigned && other.confirmed == confirmed && other.isHub == isHub &&
         other.lastMet == lastMet && other.homeHubAt == homeHubAt &&
         other.favourite == favourite && other.lastSeen == lastSeen &&
-        other.hubConfirmed == hubConfirmed
+        other.hubConfirmed == hubConfirmed &&
+        other.proven == proven
     override fun hashCode(): Int = mailboxId.hashCode()
 }

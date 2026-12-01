@@ -4,6 +4,7 @@ import club.laindon.mesh.Version
 import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.crypto.CryptoBox
 import club.laindon.mesh.crypto.Identity
+import club.laindon.mesh.crypto.LinkCipher
 import club.laindon.mesh.data.MeshRecord
 import club.laindon.mesh.proto.Held
 import club.laindon.mesh.proto.HeldFilter
@@ -28,6 +29,8 @@ import java.util.concurrent.atomic.AtomicInteger
  *               It also says the oldest notice this device wants, so joining the mesh does not
  *               mean a month of other people's board, and which app build it is running, which is
  *               how a device with no internet finds out that a newer one is going round.
+ *      proof  - "and this is me, now": a signature over both hellos, so a recording of one is no use.
+ *               Everything after it is encrypted, with keys made for this meeting. From revision 4.
  *   2. have   - what we already hold, as a filter, so nothing is sent twice. A peer too old for that
  *               gets the ids, in as many pages as it takes.
  *   3. prog   - part delivery: how near home a copy of something we both hold has got.
@@ -46,6 +49,9 @@ class SyncEngine(
     private val mailbox: Mailbox,
     private val transport: Transport,
     private val scope: CoroutineScope,
+    /** What this device says it is. Only a test says anything else. */
+    private val revision: Int = Wire.REVISION,
+    private val build: Int = Version.CODE,
     private val onEvent: (String) -> Unit = {},
 ) : Transport.Listener {
 
@@ -58,7 +64,16 @@ class SyncEngine(
         /** What bounds it: a channel limit would count frames, and it is bytes that run out. */
         val waiting = AtomicInteger()
         val frames = AtomicInteger()
-        val nonce: ByteArray = CryptoBox.randomBytes(16)
+        var nonce = ByteArray(0)
+
+        /** Our own key for this meeting and nothing else, and both hellos, hashed as they were sent. */
+        val meeting = CryptoBox.newBoxKeys()
+        var helloOut = ByteArray(0)
+        var helloIn = ByteArray(0)
+
+        /** Heard, and waiting for the proof that goes with it. */
+        var greeting: Greeting? = null
+        var cipher: LinkCipher? = null
         var peerMailbox: String? = null
         var peerIsHub: Boolean = peer.isHub
         var revision = 1
@@ -77,16 +92,45 @@ class SyncEngine(
         var pushed = 0
     }
 
+    /** A hello whose own signature is good, which by itself only means that it was theirs once. */
+    private class Greeting(
+        val mailbox: String, val signPk: ByteArray, val boxPk: ByteArray, val nonce: ByteArray,
+        val meeting: ByteArray, val json: JSONObject,
+    )
+
+    /** Everything after the proofs is sealed. Only ever called by the session's one reader. */
+    private fun send(s: Session, frame: ByteArray) =
+        transport.send(s.peer.id, s.cipher?.seal(frame) ?: frame)
+
+    private fun reject(s: Session, why: String) {
+        onEvent("Rejected a peer: $why")
+        transport.disconnect(s.peer.id)
+    }
+
     // ---- Transport.Listener --------------------------------------------
 
     override fun onPeerConnected(peer: Transport.Peer) {
         val session = Session(peer)
+        // Made before the reader starts, which needs the hash of it as soon as it hears theirs.
+        val hello = Wire.hello(
+            mailbox = mailbox.me.mailboxId,
+            signPublic = mailbox.me.signPublic,
+            boxPublic = mailbox.me.boxPublic,
+            isHub = iAmHub,
+            nonce = Wire.newNonce(revision).also { session.nonce = it },
+            sig = mailbox.me.sign(Wire.helloBytes(mailbox.me.mailboxId, session.nonce)),
+            since = mailbox.boardSince,
+            app = build,
+            revision = revision,
+            meeting = if (revision >= Wire.PROOF) session.meeting.public else null,
+        )
+        session.helloOut = CryptoBox.sha256(hello)
         sessions[peer.id] = session
         scope.launch {
             for (frame in session.inbox) {
                 session.waiting.addAndGet(-frame.size)
                 try {
-                    Wire.parse(frame)?.let { handle(session, it) }
+                    hear(session, frame)
                 } catch (e: Exception) {
                     MeshLog.w(TAG, "frame from " + peer.id + " failed", e)
                 }
@@ -99,20 +143,7 @@ class SyncEngine(
         }
         onEvent("Connected to " + peer.shortCode.ifBlank { peer.id })
 
-        val me = mailbox.me
-        transport.send(
-            peer.id,
-            Wire.hello(
-                mailbox = me.mailboxId,
-                signPublic = me.signPublic,
-                boxPublic = me.boxPublic,
-                isHub = iAmHub,
-                nonce = session.nonce,
-                sig = me.sign(Wire.helloBytes(me.mailboxId, session.nonce)),
-                since = mailbox.boardSince,
-                app = Version.CODE,
-            ),
-        )
+        transport.send(peer.id, hello)
 
         // A peer that stops halfway through, or whose hello we rejected, must not hold the link
         // open: the radio should be free for the next phone.
@@ -158,19 +189,30 @@ class SyncEngine(
 
     // ---- the exchange ---------------------------------------------------
 
+    private suspend fun hear(s: Session, frame: ByteArray) {
+        val cipher = s.cipher
+        val plain = if (cipher == null) frame else cipher.open(frame) ?: return reject(s, "a frame was not theirs")
+        val json = Wire.parse(plain) ?: return
+        when (json.optString("t")) {
+            Wire.T_HELLO -> onHello(s, json, plain)
+            Wire.T_PROOF -> onProof(s, json)
+            // Nothing else means anything from somebody who has not said who they are.
+            else -> if (s.peerMailbox != null) handle(s, json)
+        }
+    }
+
     private suspend fun handle(s: Session, json: JSONObject) {
         when (json.optString("t")) {
-            Wire.T_HELLO -> onHello(s, json)
             Wire.T_HAVE -> onHave(s, json)
             Wire.T_REC -> onRecord(s, json)
             Wire.T_PROGRESS -> if (s.peerMailbox != null) mailbox.noteProgress(Wire.progressFrom(json))
             Wire.T_ROUTES -> if (s.peerMailbox != null) {
-                transport.send(s.peer.id, Wire.carry(mailbox.carryAnswer(Wire.bandsFrom(json))))
+                send(s, Wire.carry(mailbox.carryAnswer(Wire.bandsFrom(json))))
             }
             Wire.T_CARRY -> if (s.haveComplete) sendLoad(s, Wire.bandsFrom(json))
             Wire.T_DONE -> {
                 s.remoteDone = true
-                if (s.revision >= 2) transport.send(s.peer.id, Wire.bye()) else confirm(s)
+                if (s.revision >= 2) send(s, Wire.bye()) else confirm(s)
                 closeIfFinished(s)
             }
             Wire.T_BYE -> {
@@ -181,8 +223,8 @@ class SyncEngine(
         }
     }
 
-    private suspend fun onHello(s: Session, json: JSONObject) {
-        if (s.peerMailbox != null) return
+    private suspend fun onHello(s: Session, json: JSONObject, frame: ByteArray) {
+        if (s.peerMailbox != null || s.greeting != null) return
         if (json.optString("p") != Wire.PROTOCOL) {
             onEvent("Peer speaks a different protocol version")
             transport.disconnect(s.peer.id)
@@ -201,9 +243,7 @@ class SyncEngine(
             transport.disconnect(s.peer.id)
             return
         }
-        // Proof the peer holds the matching secret key. This is advisory rather than a full
-        // challenge-response (the peer chooses its own nonce), and it does not need to be more:
-        // every record is signed in its own right, so a replayed hello wins nothing.
+        // Theirs, but perhaps recorded: the peer chooses its own nonce. [onProof] is what shows it is now.
         if (!CryptoBox.verify(Wire.helloBytes(claimed, nonce), sig, signPk)) {
             onEvent("Rejected a peer: handshake signature failed")
             transport.disconnect(s.peer.id)
@@ -214,10 +254,46 @@ class SyncEngine(
             return
         }
 
+        val v = json.optInt("v", 1)
+        if (revision >= Wire.PROOF) {
+            // What a device can do is signed, in its nonce, and what it has done before is remembered. So
+            // an older hello, or a newer one with the number changed, cannot be used to skip the proof.
+            if (v < Wire.PROOF && Wire.saysItProves(nonce)) return reject(s, "its hello has been altered")
+            if (v < Wire.PROOF && mailbox.contact(claimed)?.proven == true) return reject(s, "it did not prove itself")
+        }
+        if (minOf(v, revision) < Wire.PROOF) return greet(s, claimed, signPk, boxPk, nonce, json)
+
+        val meeting = runCatching { CryptoBox.unb64(json.getString("eph")) }.getOrNull()
+        if (meeting == null || meeting.size != CryptoBox.KEY_BYTES) return reject(s, "no key for this meeting")
+        s.helloIn = CryptoBox.sha256(frame)
+        s.greeting = Greeting(claimed, signPk, boxPk, nonce, meeting, json)
+        transport.send(
+            s.peer.id,
+            Wire.proof(mailbox.me.sign(Wire.proofBytes(mailbox.mailboxId, claimed, s.helloOut, s.helloIn))),
+        )
+    }
+
+    /** The peer has signed our hello along with its own, so it holds its secret key now, and heard us. */
+    private suspend fun onProof(s: Session, json: JSONObject) {
+        val g = s.greeting ?: return
+        if (s.peerMailbox != null) return
+        val sig = runCatching { CryptoBox.unb64(json.getString("sig")) }.getOrNull() ?: return
+        if (!CryptoBox.verify(Wire.proofBytes(g.mailbox, mailbox.mailboxId, s.helloIn, s.helloOut), sig, g.signPk)) {
+            return reject(s, "it did not prove itself")
+        }
+        s.cipher = LinkCipher.of(s.meeting.secret, g.meeting, s.helloOut, s.helloIn)
+            ?: return reject(s, "its key for this meeting does not work")
+        greet(s, g.mailbox, g.signPk, g.boxPk, g.nonce, g.json)
+        mailbox.proved(g.mailbox)
+    }
+
+    private suspend fun greet(
+        s: Session, claimed: String, signPk: ByteArray, boxPk: ByteArray, nonce: ByteArray, json: JSONObject,
+    ) {
         s.peerNonce = nonce
         s.peerMailbox = claimed
         s.peerIsHub = json.optString("mode") == "hub"
-        s.revision = json.optInt("v", 1)
+        s.revision = minOf(json.optInt("v", 1), revision)
         s.peerSince = Wire.sinceFrom(json)
 
         // Which version the other device is running. Nothing in the exchange turns on it — that is
@@ -247,9 +323,9 @@ class SyncEngine(
         mailbox.met(claimed, s.peerIsHub)
         val held = mailbox.heldIds()
         if (s.revision >= Wire.FILTERS) {
-            transport.send(s.peer.id, Wire.have(HeldFilter.of(held, HeldFilter.salt(s.nonce, nonce))))
+            send(s, Wire.have(HeldFilter.of(held, HeldFilter.salt(s.nonce, nonce))))
         } else {
-            Wire.have(held).forEach { transport.send(s.peer.id, it) }
+            Wire.have(held).forEach { send(s, it) }
         }
     }
 
@@ -271,11 +347,11 @@ class SyncEngine(
 
         if (s.revision >= 2) {
             val progress = mailbox.progressFor(peerMailbox, s.peerIsHub, s.theirs)
-            if (progress.isNotEmpty()) transport.send(s.peer.id, Wire.progress(progress))
+            if (progress.isNotEmpty()) send(s, Wire.progress(progress))
             if (!s.peerIsHub) {
                 val routes = mailbox.routesFor(peerMailbox, s.theirs)
                 if (routes.isNotEmpty()) {
-                    transport.send(s.peer.id, Wire.routes(routes)) // the load follows the answer
+                    send(s, Wire.routes(routes)) // the load follows the answer
                     return
                 }
             }
@@ -289,10 +365,10 @@ class SyncEngine(
         val load = mailbox.loadFor(peerMailbox, s.peerIsHub, s.theirs, carry, s.peerSince)
         s.load = load
         for (r in load.records) {
-            transport.send(s.peer.id, Wire.rec(r))
+            send(s, Wire.rec(r))
             s.pushed++
         }
-        transport.send(s.peer.id, Wire.done())
+        send(s, Wire.done())
         s.localDone = true
         onEvent("Sent " + load.records.size + " records to " + s.peer.shortCode)
         closeIfFinished(s)

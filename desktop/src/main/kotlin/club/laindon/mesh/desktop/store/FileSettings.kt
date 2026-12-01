@@ -4,6 +4,9 @@ import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.core.Settings
 import club.laindon.mesh.crypto.SecretStore
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Properties
 
 /**
@@ -25,6 +28,14 @@ class NodeFiles(val directory: File) {
     val settings = File(directory, "settings.properties")
     val identity = File(directory, "identity.properties")
     val database = File(directory, "mesh.db")
+
+    /**
+     * In the usual folder the keys are tied to this Windows account. In one named with --data they are
+     * not: that is for a USB stick that moves between machines, where they would be unreadable.
+     */
+    fun secrets() = FileSecretStore(
+        identity, if (directory.canonicalFile == default().canonicalFile) WindowsProtection.available() else null,
+    )
 
     companion object {
         fun default(): File {
@@ -66,7 +77,19 @@ open class PropertyFile(private val file: File, private val comment: String) {
 
     protected fun save() {
         file.parentFile?.mkdirs()
-        file.outputStream().use { values.store(it, comment) }
+        // Written beside and moved over: a hub's power goes off, and half a file of keys is no identity.
+        val part = File(file.path + ".part")
+        part.outputStream().use {
+            values.store(it, comment)
+            it.fd.sync()
+        }
+        try {
+            Files.move(part.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: IOException) {
+            // Antivirus or a backup has it open. Writing into it usually still works.
+            file.outputStream().use { values.store(it, comment) }
+            part.delete()
+        }
     }
 }
 
@@ -218,18 +241,55 @@ class FileSettings(file: File) : PropertyFile(file, "Subspace node settings"), S
 /**
  * The secret keys, in a file of their own so it is obvious what to back up and what to guard.
  *
- * On Windows the directory is under the user profile, so another user account cannot read it, but
- * anything running as this user can. The [SecretStore] TODO applies here as much as on Android:
- * the proper fix on Windows is DPAPI (`CryptProtectData`), which ties the file to this user
- * account so a copy of it is useless elsewhere. Worth doing before the hub holds real traffic.
+ * With [protection], each is encrypted so that only this Windows account can read it, and a copy of the
+ * file is no use anywhere else. That goes for a backup as well, so the `keys` command writes one that is
+ * not. A file put back from one of those, or written by an older version, is encrypted when it is loaded.
  */
-class FileSecretStore(file: File) : PropertyFile(file, "Subspace keys - BACK THIS UP, GUARD IT"),
+class FileSecretStore(file: File, private val protection: Protection? = null) :
+    PropertyFile(file, "Subspace keys. To keep a copy, use the keys command: this file may open only here"),
     SecretStore {
 
-    override fun get(key: String): String? = values.getProperty(key)
+    interface Protection {
+        fun protect(text: String): String
+        /** Throws if it is not ours to read. */
+        fun unprotect(text: String): String
+    }
+
+    init {
+        val by = protection
+        val open = values.stringPropertyNames().filter { !values.getProperty(it).startsWith(MARK) }
+        if (by != null && open.isNotEmpty()) {
+            // Nothing is replaced unless all of it can be read back.
+            val sealed = runCatching {
+                open.associateWith { MARK + by.protect(values.getProperty(it)) }.also { all ->
+                    check(all.all { (k, v) -> by.unprotect(v.removePrefix(MARK)) == values.getProperty(k) })
+                }
+            }.getOrNull()
+            if (sealed != null) {
+                sealed.forEach { (k, v) -> values.setProperty(k, v) }
+                save()
+            }
+        }
+    }
+
+    /** Throws rather than answer null, which would be taken for a new device and given a new address. */
+    override fun get(key: String): String? {
+        val value = values.getProperty(key) ?: return null
+        if (!value.startsWith(MARK)) return value
+        val by = protection ?: throw IllegalStateException(
+            "These keys were saved for the Windows account that made them. Use a copy made with the keys command."
+        )
+        return by.unprotect(value.removePrefix(MARK))
+    }
 
     override fun putAll(entries: Map<String, String>) {
-        entries.forEach { (key, value) -> values.setProperty(key, value) }
+        entries.forEach { (key, value) ->
+            values.setProperty(key, if (protection == null) value else MARK + protection.protect(value))
+        }
         save()
+    }
+
+    private companion object {
+        const val MARK = "dpapi:"
     }
 }

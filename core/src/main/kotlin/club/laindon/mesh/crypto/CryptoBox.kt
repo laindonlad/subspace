@@ -148,6 +148,41 @@ object CryptoBox {
         return out.copyOfRange(0, 32) to out.copyOfRange(32, 44)
     }
 
+    // ---- for one meeting, see LinkCipher --------------------------------
+
+    const val KEY_BYTES = 32
+
+    /** Null if [public] is not a key, or one of the few that agree on nothing. */
+    fun agree(secret: ByteArray, public: ByteArray): ByteArray? = try {
+        val shared = ByteArray(X25519Agreement().agreementSize)
+        X25519Agreement().apply {
+            init(X25519PrivateKeyParameters(secret, 0))
+            calculateAgreement(X25519PublicKeyParameters(public, 0), shared, 0)
+        }
+        shared
+    } catch (e: Exception) {
+        null
+    }
+
+    fun derive(secret: ByteArray, salt: ByteArray, info: String, size: Int): ByteArray = ByteArray(size).also {
+        HKDFBytesGenerator(SHA256Digest()).apply {
+            init(HKDFParameters(secret, salt, info.toByteArray()))
+            generateBytes(it, 0, it.size)
+        }
+    }
+
+    /** ChaCha20-Poly1305. A key and a nonce are used together once. Null if it does not open. */
+    fun aead(seal: Boolean, key: ByteArray, nonce: ByteArray, data: ByteArray): ByteArray? = try {
+        val cipher = ChaCha20Poly1305()
+        cipher.init(seal, AEADParameters(KeyParameter(key), 128, nonce))
+        val out = ByteArray(cipher.getOutputSize(data.size))
+        var n = cipher.processBytes(data, 0, data.size, out, 0)
+        n += cipher.doFinal(out, n)
+        if (n == out.size) out else out.copyOf(n)
+    } catch (e: Exception) {
+        null
+    }
+
     // ---- hashing and encodings -----------------------------------------
 
     fun sha256(vararg parts: ByteArray): ByteArray {

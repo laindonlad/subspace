@@ -69,7 +69,7 @@ object MeshState {
 
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.UK)
 
-    private fun timestamp(): String = clock.format(Date())
+    private fun timestamp(): String = synchronized(clock) { clock.format(Date()) }
 
     private const val MAX_LOG = 200
 }

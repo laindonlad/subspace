@@ -10,7 +10,9 @@ import club.laindon.mesh.data.MeshRecord
 import club.laindon.mesh.desktop.store.SqliteStore
 import club.laindon.mesh.desktop.ui.Pill
 import club.laindon.mesh.hub.HubWebServer
+import club.laindon.mesh.proto.Bound
 import club.laindon.mesh.proto.Wire
+import club.laindon.mesh.crypto.LinkCipher
 import club.laindon.mesh.sync.SyncEngine
 import club.laindon.mesh.transport.Transport
 import kotlinx.coroutines.CoroutineScope
@@ -96,13 +98,14 @@ class AttackTest {
         )
     }
 
+    /** As an app from before 0.13 says it: no proof, so what it can do has to be limited some other way. */
     private fun hello(who: Identity, mode: String): JSONObject {
         val nonce = CryptoBox.randomBytes(16)
         return JSONObject(
             String(
                 Wire.hello(
                     who.mailboxId, who.signPublic, who.boxPublic, mode == "hub", nonce,
-                    who.sign(Wire.helloBytes(who.mailboxId, nonce)), 0, 1,
+                    who.sign(Wire.helloBytes(who.mailboxId, nonce)), 0, 1, revision = 3,
                 )
             )
         )
@@ -213,7 +216,9 @@ class AttackTest {
         nodes.forEach { a -> nodes.forEach { if (a !== it) a.knows(it) } }
         val evil = Node("evil")
         bob.knows(evil)
-        val m = alice.write(bob, "meet at noon")
+        // Its id is random, as an app before 0.13 made them; [an id has to match what it is on] is the rest.
+        val m = record(alice.me, bob.id, "mail", CryptoBox.seal("meet at noon".toByteArray(), bob.me.boxPublic))
+        alice.store.records.insertIfNew(m.copy(origin = MeshRecord.ORIGIN_SELF, verified = true))
         courier.hears(m)
 
         bob.hears(record(evil.me, bob.id, "mail", CryptoBox.seal("hi".toByteArray(), bob.me.boxPublic), id = m.id))
@@ -247,6 +252,242 @@ class AttackTest {
         alice.hears(bob.store.records.receiptsFor(m.id).single())
         assertNotNull(alice.store.records.byId(m.id)!!.deliveredAt)
         assertEquals(listOf("hello"), bob.mailbox.inbox().first().map { it.text })
+    }
+
+    @Test
+    fun `an id has to match what it is on`() = runBlocking<Unit> {
+        val alice = Node("alice")
+        val bob = Node("bob")
+        val hub = Node("hub", hub = true)
+        bob.knows(alice)
+        val m = alice.write(bob, "meet at noon")
+        assertTrue(m.id.startsWith(Wire.ID_MARK))
+        val evil = identity()
+        val bait = record(evil, bob.id, "mail", CryptoBox.seal("hi".toByteArray(), bob.me.boxPublic), id = m.id)
+        assertEquals(Mailbox.Ingest.REJECTED, bob.hears(bait))
+        assertEquals(Mailbox.Ingest.REJECTED, hub.hears(record(evil, MeshRecord.BROADCAST, "notice", "x".toByteArray(), id = m.id)))
+        assertEquals(Mailbox.Ingest.NEW, hub.hears(m))
+        assertEquals(Mailbox.Ingest.NEW, bob.hears(m))
+        assertEquals(listOf("meet at noon"), bob.mailbox.inbox().first().map { it.text })
+    }
+
+    // ---- inside the envelope -----------------------------------------------
+
+    @Test
+    fun `a courier cannot put its own name on somebody else's envelope`() = runBlocking<Unit> {
+        val alice = Node("alice")
+        val bob = Node("bob")
+        val evil = Node("evil")
+        bob.knows(evil)
+        bob.knows(alice)
+        val m = alice.write(bob, "The gate code is 4471")
+        val resigned = record(evil.me, bob.id, "mail", m.body)
+        assertEquals(Mailbox.Ingest.REJECTED, bob.hears(resigned))
+        assertTrue(bob.store.records.receiptsFor(resigned.id).isEmpty())
+        assertEquals(Mailbox.Ingest.NEW, bob.hears(m))
+        assertEquals("The gate code is 4471", bob.mailbox.inbox().first().single().text, "and nothing shows")
+
+        // Where somebody collects, sealed to a friend, read out as a message.
+        bob.mailbox.addContactFromString(evil.me.contactString("evil"), true)
+        bob.mailbox.setHomeHub(newId())
+        val told = bob.homeHubs().single { it.to == evil.id }
+        val asMail = record(identity(), evil.id, "mail", told.body)
+        assertEquals(Mailbox.Ingest.REJECTED, evil.hears(asMail))
+
+        // And what an older app wrote is still read.
+        val old = record(alice.me, bob.id, "mail", CryptoBox.seal("from 0.12".toByteArray(), bob.me.boxPublic))
+        assertEquals(Mailbox.Ingest.NEW, bob.hears(old))
+        assertTrue("from 0.12" in bob.mailbox.inbox().first().map { it.text })
+    }
+
+    @Test
+    fun `the name inside is invisible to an older app, and exact`() {
+        val me = newId()
+        val text = Bound.add("hello", me)
+        assertTrue(text.startsWith("hello") && text.drop(5).all { it == '\u200C' || it == '\u200D' })
+        assertEquals("hello", Bound.read(text, me))
+        assertNull(Bound.read(text, newId()))
+        assertEquals("hello\u200D", Bound.read("hello\u200D", me), "not one, so left alone")
+        assertEquals("", Bound.read(Bound.add("", me), me))
+    }
+
+    // ---- meetings ----------------------------------------------------------
+
+    /** Two real engines, with whatever is in between able to change what passes. */
+    private inner class Pair(val a: Node, val b: Node, val between: (from: Int, frame: ByteArray, count: Int) -> ByteArray?) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val ends = arrayOfNulls<SyncEngine>(2)
+        val seen = listOf(ConcurrentLinkedQueue<ByteArray>(), ConcurrentLinkedQueue<ByteArray>())
+        val hungUp = AtomicInteger()
+        private val wires = List(2) { java.util.concurrent.Executors.newSingleThreadExecutor() }
+        private val counts = List(2) { AtomicInteger() }
+
+        init {
+            val up = java.util.concurrent.CountDownLatch(1)
+            listOf(a, b).forEachIndexed { i, n ->
+                ends[i] = SyncEngine(n.mailbox, object : Transport {
+                    override val name = "test"
+                    override fun start(advertiseAs: String, listener: Transport.Listener) = Unit
+                    override fun stop() = Unit
+                    override fun send(peerId: String, frame: ByteArray) {
+                        seen[i].add(frame)
+                        val passed = between(i, frame, counts[i].getAndIncrement()) ?: return
+                        wires[i].execute { up.await(); ends[1 - i]!!.onFrame("x", passed) }
+                    }
+                    override fun disconnect(peerId: String) { hungUp.incrementAndGet() }
+                }, scope)
+            }
+            ends[0]!!.onPeerConnected(Transport.Peer("x", "", false, ""))
+            ends[1]!!.onPeerConnected(Transport.Peer("x", "", false, ""))
+            up.countDown()
+        }
+
+        suspend fun end() {
+            delay(1_500)
+            scope.cancel()
+            wires.forEach { it.shutdown() }
+        }
+    }
+
+    @Test
+    fun `everything after the proofs is sealed`() = runBlocking<Unit> {
+        val alice = Node("alice")
+        val bob = Node("bob")
+        val m = alice.write(bob, "private")
+        val pair = Pair(alice, bob) { _, f, _ -> f }
+        pair.end()
+        assertTrue(bob.store.records.byId(m.id) != null)
+        assertEquals(0, pair.hungUp.get() - 2, "both hung up only when finished")
+        pair.seen.forEach { frames ->
+            val plain = frames.filter { !LinkCipher.isSealed(it) }.map { JSONObject(String(it)).getString("t") }
+            assertEquals(listOf("hello", "proof"), plain)
+        }
+        assertFalse(pair.seen.flatten().any { String(it).contains(m.id) }, "nobody listening sees what was sent")
+        assertTrue(alice.contact(bob)!!.proven && bob.contact(alice)!!.proven)
+    }
+
+    @Test
+    fun `a frame changed or added in between ends the meeting`() = runBlocking<Unit> {
+        listOf<(Int, ByteArray, Int) -> ByteArray?>(
+            { from, f, n -> if (from == 0 && n == 3) f.copyOf().also { it[it.size - 1] = (it.last() + 1).toByte() } else f },
+            { from, f, n -> if (from == 0 && n == 3) Wire.have(listOf(newId())).single() else f },
+            { from, f, n -> if (from == 0 && n == 3) null else f }, // lost, so the next is out of turn
+        ).forEach { between ->
+            val alice = Node("alice")
+            val bob = Node("bob")
+            val m = alice.write(bob, "private")
+            val pair = Pair(alice, bob, between)
+            pair.end()
+            assertTrue(pair.hungUp.get() >= 1)
+            assertNull(bob.store.records.byId(m.id))
+        }
+    }
+
+    @Test
+    fun `a recorded hello gets nothing`() = runBlocking<Unit> {
+        val phone = Node("phone")
+        val hub = Node("hub", hub = true)
+        phone.knows(hub, confirmed = true)
+        phone.mailbox.met(hub.id, true)
+        val x = Node("x")
+        phone.hears(x.write(Node("y"), "a"))
+        phone.store.contacts.put(phone.contact(hub)!!.copy(lastMet = 0))
+
+        // Recorded from a real meeting.
+        val pair = Pair(hub, Node("someone")) { _, f, _ -> f }
+        pair.end()
+        val recorded = String(pair.seen[0].first())
+        assertTrue(Wire.saysItProves(CryptoBox.unb64(JSONObject(recorded).getString("nonce"))))
+
+        val link = Link(phone, "H|X|x")
+        link.send(recorded)
+        link.send(nothingHeld)
+        delay(800)
+        assertEquals(listOf("hello", "proof"), link.heard.map { it.getString("t") }, "nothing but the challenge")
+        assertEquals(0L, phone.contact(hub)!!.lastMet)
+        link.scope.cancel()
+
+        // Nor can it be passed off as one from an older app.
+        val older = Link(phone, "H|X|x")
+        older.send(recorded.replace("\"v\":${Wire.REVISION}", "\"v\":3"))
+        older.send(nothingHeld)
+        delay(800)
+        assertEquals(1, older.hungUp.get())
+        assertEquals(listOf("hello"), older.heard.map { it.getString("t") })
+        older.scope.cancel()
+    }
+
+    @Test
+    fun `once proven, always asked to`() = runBlocking<Unit> {
+        val phone = Node("phone")
+        val friend = Node("friend")
+        phone.knows(friend)
+        phone.mailbox.proved(friend.id)
+        val link = Link(phone, "P|X|x")
+        link.send(hello(friend.me, "hub").toString()) // as an older app would, which it once was
+        link.send(nothingHeld)
+        delay(800)
+        assertEquals(1, link.hungUp.get())
+        assertFalse(phone.contact(friend)!!.isHub)
+        link.scope.cancel()
+    }
+
+    @Test
+    fun `what others say of a copy counts for two days`() = runBlocking<Unit> {
+        val phone = Node("phone")
+        val fresh = Node("x").write(Node("y"), "a")
+        val old = Node("x").write(Node("y"), "b")
+        phone.hears(fresh)
+        phone.hears(old)
+        phone.store.records.deleteById(old.id)
+        phone.store.records.insertIfNew(wire(old).copy(receivedAt = System.currentTimeMillis() - 3 * DAY))
+        phone.mailbox.noteProgress(mapOf(fresh.id to (0 to 0), old.id to (0 to 0)))
+        assertEquals(0, phone.store.records.byId(fresh.id)!!.reached)
+        assertEquals(99, phone.store.records.byId(old.id)!!.reached)
+    }
+
+    @Test
+    fun `a short code that means two people means nobody`() = runBlocking<Unit> {
+        val phone = Node("phone")
+        val real = Node("real")
+        phone.knows(real)
+        val code = real.me.shortCode
+        var twin: Identity
+        do twin = identity() while (twin.shortCode != code)
+        phone.mailbox.addContactFromString(twin.contactString("twin"), false)
+        assertNull(phone.mailbox.findByShortCode(code))
+        phone.mailbox.confirmContact(real.id)
+        assertEquals(real.id, phone.mailbox.findByShortCode(code)!!.mailboxId)
+    }
+
+    // ---- keys --------------------------------------------------------------
+
+    @Test
+    fun `half an identity is never replaced by a new one`() {
+        val kept = HashMap(identity().export())
+        kept.remove("box_sk")
+        val store = object : SecretStore {
+            override fun get(key: String) = kept[key]
+            override fun putAll(values: Map<String, String>) = kept.putAll(values)
+        }
+        assertTrue(runCatching { Identity.load(store) }.isFailure)
+        assertEquals(3, kept.size)
+    }
+
+    @Test
+    fun `keys on Windows are tied to the account, and a copy of them still loads`() {
+        val protection = club.laindon.mesh.desktop.store.WindowsProtection.available() ?: return
+        val file = File(Files.createTempDirectory("subspace-keys").toFile(), "identity.properties")
+        val first = Identity.load(club.laindon.mesh.desktop.store.FileSecretStore(file, protection))
+        assertFalse(first.export().values.any { it in file.readText() }, "nothing readable on disk")
+        assertEquals(first.mailboxId, Identity.load(club.laindon.mesh.desktop.store.FileSecretStore(file, protection)).mailboxId)
+        assertTrue(runCatching { Identity.load(club.laindon.mesh.desktop.store.FileSecretStore(file)) }.isFailure,
+            "never taken for a new device")
+
+        // A copy made with the keys command, put back.
+        file.writeText(first.export().entries.joinToString("") { (k, v) -> "$k=$v\n" })
+        assertEquals(first.mailboxId, Identity.load(club.laindon.mesh.desktop.store.FileSecretStore(file, protection)).mailboxId)
+        assertFalse(first.export().values.any { it in file.readText() }, "and protected again")
     }
 
     // ---- who is told what --------------------------------------------------
@@ -492,6 +733,21 @@ class AttackTest {
         listOf("127.0.0.1", "192.168.43.7", "10.1.2.3", "172.16.0.9", "169.254.1.1", "fe80::1", "fd12::1", "::1")
             .forEach { assertTrue(HubWebServer.isLocal(it), it) }
         listOf("8.8.8.8", "100.64.1.1", "2a00:1450::1", "", null).forEach { assertFalse(HubWebServer.isLocal(it), it) }
+    }
+
+    @Test
+    fun `the page says nothing of who has a code`() = serving { hub, port ->
+        val pat = Node("pat")
+        hub.knows(pat)
+        val s = Node("s")
+        hub.hears(s.write(pat, "x"))
+        fun look(code: String) = URI("http://localhost:$port/m?code=$code").toURL().readText()
+        val known = look(pat.me.shortCode)
+        assertTrue("1 message waiting" in known)
+        assertFalse("pat" in known)
+        assertTrue("0 messages waiting" in look("LDN-0000"))
+        repeat(20) { look("LDN-0000") }
+        assertTrue("Too many checks" in look("LDN-0000"))
     }
 
     @Test

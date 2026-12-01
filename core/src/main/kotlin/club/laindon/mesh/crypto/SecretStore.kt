@@ -8,9 +8,8 @@ package club.laindon.mesh.crypto
  * state that cannot be regenerated: lose them and the mailbox ID changes, which means a new
  * address and a new trip in person to re-register.
  *
- * TODO (carried over from the Android version, and it applies to both platforms now): this is
- * plaintext at rest. Android should use the Keystore; Windows should use DPAPI via
- * CryptProtectData, which is a per-user key the file alone cannot be read without.
+ * Both encrypt what they keep: Android with the Keystore, Windows with DPAPI. Neither may answer null for
+ * a key it has and cannot read, because null means a new device.
  */
 interface SecretStore {
     fun get(key: String): String?
