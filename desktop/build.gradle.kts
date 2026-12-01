@@ -144,20 +144,41 @@ val nativeRuntime = tasks.register<Exec>("nativeRuntime") {
     )
 }
 
+// Without one of its own jpackage gives the exe the Java icon.
+val iconFile = layout.buildDirectory.file("icon/subspace.ico")
+val nativeIcon = tasks.register<JavaExec>("nativeIcon") {
+    description = "Draws the logo as an icon for the exe."
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("club.laindon.mesh.desktop.ui.IconFile")
+    systemProperty("java.awt.headless", "true")
+    outputs.file(iconFile)
+    args(iconFile.get().asFile.path)
+}
+
 val nativeImage = tasks.register<Exec>("nativeImage") {
     description = "Builds Subspace.exe, with the runtime inside it."
     group = "distribution"
-    dependsOn(tasks.named("installDist"), nativeRuntime)
+    dependsOn(tasks.named("installDist"), nativeRuntime, nativeIcon)
     onlyIf { System.getProperty("os.name").startsWith("Windows") }
     val lib = layout.buildDirectory.dir("install/${application.applicationName}/lib")
     val consoleLauncher = layout.buildDirectory.file("tmp/subspace-console.properties")
     inputs.dir(lib)
     inputs.dir(nativeRuntimeDirectory)
+    inputs.file(iconFile)
     outputs.dir(nativeImageDirectory)
     doFirst {
-        // jpackage refuses to write over an app image that is already there.
-        nativeImageDirectory.get().asFile.deleteRecursively()
-        consoleLauncher.get().asFile.apply { parentFile.mkdirs() }.writeText("win-console=true\n")
+        // jpackage refuses to write over an app image that is already there. Moved before it is deleted,
+        // because Windows refuses to move one that is running, and deleting would take half its files.
+        val old = nativeImageDirectory.get().asFile
+        val aside = File(old.parentFile, "native.old")
+        aside.deleteRecursively()
+        if (old.exists() && !old.renameTo(aside)) {
+            throw GradleException("Close Subspace first: it is running from $old.")
+        }
+        aside.deleteRecursively()
+        consoleLauncher.get().asFile.apply { parentFile.mkdirs() }.writeText(
+            "win-console=true\nicon=" + iconFile.get().asFile.invariantSeparatorsPath + "\n"
+        )
     }
     commandLine(
         jdkTool("jpackage"),
@@ -170,6 +191,7 @@ val nativeImage = tasks.register<Exec>("nativeImage") {
         "--runtime-image", nativeRuntimeDirectory.get().asFile.path,
         "--dest", nativeImageDirectory.get().asFile.path,
         "--java-options", "-Xmx256m",
+        "--icon", iconFile.get().asFile.path,
         "--add-launcher", "Subspace-console=" + consoleLauncher.get().asFile.path,
     )
 }

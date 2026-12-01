@@ -403,6 +403,9 @@ class MeshTest {
         meet(carol, hub)
         assertEquals(255, carol.store.records.candidates("", carol.id, 0, 0).size)
         meet(carol, hub)
+        // One in 1,700 is wrongly taken for held and waits for the next meeting. See HeldFilter.
+        assertTrue(carol.store.records.candidates("", carol.id, 0, 0).size >= 297)
+        meet(carol, hub)
         assertEquals(300, carol.store.records.candidates("", carol.id, 0, 0).size)
     }
 

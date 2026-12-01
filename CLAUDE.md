@@ -333,7 +333,7 @@ outbound record delivered and dropping any courier copy.
   or checking the full address sets it. Never confirm on the short code: 20 bits is forgeable.
 - **Pictures are `Art` path data in `:core`, drawn by a `Graphics.kt` in each app.** No image files, no
   looping animation (battery). Only absolute M, L, C, Q, Z: the PC's parser knows no others. The launcher
-  icons are hand copies of the logo. An avatar's colour and initials prove nothing; only its tick does,
+  icons are hand copies of the logo; the exe's is drawn by the build (`IconFile`). An avatar's colour and initials prove nothing; only its tick does,
   shown for a trusted contact and, on mail received, a verified signature. Lit links are real linked peers.
 - **The three BLE UUIDs appear in two files** — `BleGattTransport.kt` and `SubspaceBle.cs`.
   `BleCallerTransport` and `WindowsBleTransport` both read them from there; keep it that way.
@@ -408,6 +408,8 @@ not inline.
   `Swap` the app-image layout before making the exe what the button fetches (`Updates.ZIP`). A
   third file in `version.json` is safe because `Updates.check` looks up its own file by name, so
   nothing else sees it; every release now adds about 135 MB to the public repository's history.
+- **A build that fails with `25.0.4.1`** has been given an editor's Java 25 Kotlin daemon. Add
+  `-Pkotlin.compiler.execution.strategy=in-process`.
 - **A phone's BLE address changes about every 15 minutes.** Never key anything lasting on it.
 - **The BLE helper is an unsigned exe**, so Smart App Control or antivirus may block it.
 - **`WinBluetooth` is x64 Windows only.** `SOCKET` is declared as a Kotlin `Long`, the struct
