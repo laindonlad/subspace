@@ -39,6 +39,7 @@ adb logcat -s NearbyTransport:V BleGatt:V SyncEngine:V Mailbox:V MeshService:V
 # fastest way to find out whether a change to the shared mesh compiles at all.
 ./gradlew :desktop:run
 ./gradlew :desktop:installDist   # desktop/build/install/subspace/bin/subspace.bat
+./gradlew :desktop:nativeZip     # Subspace.exe and a cut-down runtime, in build/distributions
 ./gradlew :core:compileKotlin
 ./gradlew :desktop:test          # the mailbox and exchange, two or more real nodes, no radio
 ./gradlew :sim:run               # watch the mesh: office, buildings, town
@@ -313,6 +314,14 @@ not inline.
   the PC `Swap.java` replaces `lib` after the app closes; it must need nothing but the JDK.
 - **A PC hub needs no pairing, but the phone's "Answer a PC hub" switch must be on** (the default).
   On the paired fallback, `service not found (10108)` means paired but not listening.
+- **The exe cannot update itself yet.** `./gradlew :desktop:nativeZip` wraps the node as
+  `Subspace.exe` with a jlink runtime inside, so a PC needs no Java at all, and it is **not** what
+  `updateDownloads` publishes. The Update button is tied to the jar layout: `Updater.home()` wants
+  `desktop.jar` beside `bin/subspace.bat`, `unpack` checks for both, and `Swap` moves `lib` and
+  `bin` and restarts through `javaw.exe`. An app image has `app/` and `runtime/` and neither of
+  those files, so publishing it as-is would leave every PC saying "not started from the Windows
+  download". Teach `Updater` and `Swap` the second layout before switching what is published. The
+  download also goes from 27 MB to 61 MB, which matters when it arrives over somebody's hotspot.
 - **A phone's BLE address changes about every 15 minutes.** Never key anything lasting on it.
 - **The BLE helper is an unsigned exe**, so Smart App Control or antivirus may block it.
 - **`WinBluetooth` is x64 Windows only.** `SOCKET` is declared as a Kotlin `Long`, the struct

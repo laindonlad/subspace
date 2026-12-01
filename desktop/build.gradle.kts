@@ -81,3 +81,80 @@ val compileBleHelper by tasks.registering(Exec::class) {
 sourceSets.main {
     resources.srcDir(compileBleHelper)
 }
+
+// A Windows release has to open on a PC with no Java on it: nobody taking a hub home should have to
+// install a JDK first. jlink cuts a runtime down to the modules this node really uses and jpackage
+// wraps it as an exe. Both ship with the JDK, so making a release needs nothing installed.
+//
+// Two launchers, because the node is two things (see Main.kt): Subspace.exe opens the window with no
+// console sitting behind it, and Subspace-console.exe is the cupboard hub's REPL, and the only one
+// that can show --help or --paired.
+val nativeModules = listOf(
+    // What jdeps finds in the jars.
+    "java.base", "java.desktop", "java.instrument", "java.naming", "java.sql", "jdk.unsupported",
+    // What it cannot see: the Update button's HTTPS needs the EC cipher suites, a Windows console is
+    // rarely UTF-8, and slf4j falls back to java.util.logging.
+    "jdk.crypto.ec", "jdk.charsets", "java.logging",
+)
+
+// jpackage takes a numeric version only, and versionName carries a -test suffix.
+val nativeVersion = providers.gradleProperty("subspace.versionName").get()
+    .takeWhile { it.isDigit() || it == '.' }.trim('.').ifEmpty { "1" }
+
+val nativeRuntimeDirectory = layout.buildDirectory.dir("native-runtime")
+val nativeImageDirectory = layout.buildDirectory.dir("native")
+
+fun jdkTool(name: String) = File(System.getProperty("java.home"), "bin/$name.exe").path
+
+val nativeRuntime = tasks.register<Exec>("nativeRuntime") {
+    description = "Cuts a JDK down to the modules the node uses."
+    onlyIf { System.getProperty("os.name").startsWith("Windows") }
+    outputs.dir(nativeRuntimeDirectory)
+    // jlink will not write into a directory that is already there.
+    doFirst { nativeRuntimeDirectory.get().asFile.deleteRecursively() }
+    commandLine(
+        jdkTool("jlink"),
+        "--add-modules", nativeModules.joinToString(","),
+        "--strip-debug", "--no-header-files", "--no-man-pages", "--compress", "zip-6",
+        "--output", nativeRuntimeDirectory.get().asFile.path,
+    )
+}
+
+val nativeImage = tasks.register<Exec>("nativeImage") {
+    description = "Builds Subspace.exe, with the runtime inside it."
+    group = "distribution"
+    dependsOn(tasks.named("installDist"), nativeRuntime)
+    onlyIf { System.getProperty("os.name").startsWith("Windows") }
+    val lib = layout.buildDirectory.dir("install/${application.applicationName}/lib")
+    val consoleLauncher = layout.buildDirectory.file("tmp/subspace-console.properties")
+    inputs.dir(lib)
+    inputs.dir(nativeRuntimeDirectory)
+    outputs.dir(nativeImageDirectory)
+    doFirst {
+        // jpackage refuses to write over an app image that is already there.
+        nativeImageDirectory.get().asFile.deleteRecursively()
+        consoleLauncher.get().asFile.apply { parentFile.mkdirs() }.writeText("win-console=true\n")
+    }
+    commandLine(
+        jdkTool("jpackage"),
+        "--type", "app-image",
+        "--name", "Subspace",
+        "--app-version", nativeVersion,
+        "--input", lib.get().asFile.path,
+        "--main-jar", "desktop.jar",
+        "--main-class", application.mainClass.get(),
+        "--runtime-image", nativeRuntimeDirectory.get().asFile.path,
+        "--dest", nativeImageDirectory.get().asFile.path,
+        "--java-options", "-Xmx256m",
+        "--add-launcher", "Subspace-console=" + consoleLauncher.get().asFile.path,
+    )
+}
+
+tasks.register<Zip>("nativeZip") {
+    description = "The exe and its runtime, as one download."
+    group = "distribution"
+    dependsOn(nativeImage)
+    from(nativeImageDirectory)
+    archiveFileName.set("subspace-windows-native.zip")
+    destinationDirectory.set(layout.buildDirectory.dir("distributions"))
+}
