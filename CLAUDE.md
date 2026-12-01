@@ -348,7 +348,7 @@ not inline.
   writes to `../subspace-downloads`, a clone of the **public** repository, then commit and push that one. This
   source is **private**: never push any of it, or its commit email, there. On
   the PC `Swap.java` replaces `lib` after the app closes; it must need nothing but the JDK.
-  The Windows zip is **about 44 MB**, not 27, because it carries the APK; that is the price of a PC
+  The Windows zip is **about 44 MB**, not 29, because it carries the APK; that is the price of a PC
   hub being able to hand the app out grid down, and it is paid on a download people make while
   there is still internet.
 - **A PC hub needs no pairing, but the phone's "Answer a PC hub" switch must be on** (the default).
