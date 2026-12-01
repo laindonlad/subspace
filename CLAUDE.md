@@ -391,6 +391,9 @@ not inline.
   there is still internet.
 - **A PC hub needs no pairing, but the phone's "Answer a PC hub" switch must be on** (the default).
   On the paired fallback, `service not found (10108)` means paired but not listening.
+- **Only one signing key may ever publish.** An APK signed with another key will not install over the
+  last, and uninstalling deletes the identity. It happened at 0.4 and again at 0.9, from building on two
+  PCs. `updateDownloads` checks the APK against `subspace.signer`; never change that value to get past it.
 - **The exe cannot update itself.** `./gradlew :desktop:nativeZip` wraps the node as `Subspace.exe`
   with a jlink runtime inside, so a PC needs no Java at all, and `updateDownloads` publishes it
   **beside** the zip as `subspace-windows-exe.zip`, about 75 MB against the zip's 44. It is beside

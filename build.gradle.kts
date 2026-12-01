@@ -23,9 +23,24 @@ tasks.register("updateDownloads") {
     val downloads = file("../subspace-downloads")
     val code = providers.gradleProperty("subspace.version").get()
     val name = providers.gradleProperty("subspace.versionName").get()
+    val signer = providers.gradleProperty("subspace.signer").get()
     doLast {
         if (!File(downloads, ".git").exists()) {
             throw GradleException("Clone the subspace-downloads repository to $downloads first.")
+        }
+        // Before anything is copied. Android will not install an APK over one signed with another key,
+        // and the only way past that is uninstalling, which deletes the person's identity and messages.
+        val apk = built.getValue("subspace-android.apk")
+        val signers = com.android.apksig.ApkVerifier.Builder(apk).build().verify().signerCertificates.map {
+            java.security.MessageDigest.getInstance("SHA-256").digest(it.encoded)
+                .joinToString("") { b -> "%02x".format(b) }
+        }
+        if (signers != listOf(signer)) {
+            throw GradleException(
+                "Not published. The APK is signed with $signers, but people have $signer, so nobody could " +
+                    "update without uninstalling, which deletes their identity and messages. Copy " +
+                    ".android/debug.keystore from the PC that has that key into this user's .android folder."
+            )
         }
         val files = built.map { (to, from) ->
             from.copyTo(File(downloads, to), overwrite = true)
