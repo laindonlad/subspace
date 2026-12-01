@@ -23,14 +23,18 @@ kotlin {
 val generateVersion by tasks.registering {
     val code = providers.gradleProperty("subspace.version").get()
     val name = providers.gradleProperty("subspace.versionName").get()
+    val signer = providers.gradleProperty("subspace.signer").get()
     val folder = layout.buildDirectory.dir("generated/version")
     inputs.property("code", code)
     inputs.property("name", name)
+    inputs.property("signer", signer)
     outputs.dir(folder)
     doLast {
         folder.get().file("Version.kt").asFile.writeText(
             "package club.laindon.mesh\n\nobject Version {\n    const val CODE = $code\n" +
-                "    const val NAME = \"$name\"\n}\n"
+                "    const val NAME = \"$name\"\n\n" +
+                "    /** SHA-256 of the certificate every version is signed with. */\n" +
+                "    const val SIGNER = \"$signer\"\n}\n"
         )
     }
 }

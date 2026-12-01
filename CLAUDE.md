@@ -413,7 +413,9 @@ not inline.
 - **Only one signing key may ever publish.** An APK signed with another key will not install over the
   last, and uninstalling deletes the identity. It happened at 0.4 and again at 0.9, from building on two
   PCs. `updateDownloads` checks the APK against `subspace.signer`; never change that value to get past it.
-  Windows has no such check: the zip and the exe both keep keys in `%LOCALAPPDATA%\Subspace`, outside the
+  **`version.json` is signed with it too**: `Updates` believes only the `signed` copy inside, checked against
+  `Version.SIGNER`, so the GitHub account alone cannot put code on a PC. The open copy beside it is for 0.11
+  and older; never read it. A Windows download fetched by hand has no such check. The zip and the exe both keep keys in `%LOCALAPPDATA%\Subspace`, outside the
   program folder. `IdentityTest` fixes that path, the key names and a 0.2 identity, and `updateDownloads`
   runs it. **The release build is what is published**, and `updateDownloads` refuses a debuggable one, which would
   let anybody with the unlocked phone copy its keys out. Never move or rename any of those without carrying the old keys across.
@@ -475,8 +477,8 @@ Made while writing this code, and recorded in the README:
 4. No QR scanning on the PC, only pasting a contact code. Phones scan with `ScanActivity`.
 5. From the audit, needing a protocol revision: the sealed box is not tied to its sender, so a courier can
    re-sign mail it cannot read as its own; a hello can be replayed, and its `mode` is unsigned; and a record
-   id is not derived from its content, so using one first keeps the real record out. Also the Windows
-   update is unsigned, and fake identities are free.
+   id is not derived from its content, so using one first keeps the real record out. Also, fake identities are free,
+   and a Windows download fetched by hand is unsigned.
 6. Blocking is by address, and a new install is a new address. Club key signing is the real answer.
 7. No assisted mailboxes for people without a smartphone.
 

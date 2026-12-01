@@ -25,6 +25,11 @@ tasks.register("updateDownloads") {
     val code = providers.gradleProperty("subspace.version").get()
     val name = providers.gradleProperty("subspace.versionName").get()
     val signer = providers.gradleProperty("subspace.signer").get()
+    // The same key the APK is signed with: see app/build.gradle.kts.
+    val ownKeystore = providers.gradleProperty("subspace.keystore").orNull
+    val keystore = file(ownKeystore ?: (System.getProperty("user.home") + "/.android/debug.keystore"))
+    val keyPassword = if (ownKeystore == null) "android" else providers.gradleProperty("subspace.keystore.password").get()
+    val keyAlias = providers.gradleProperty("subspace.keystore.alias").getOrElse("androiddebugkey")
     doLast {
         if (!File(downloads, ".git").exists()) {
             throw GradleException("Clone the subspace-downloads repository to $downloads first.")
@@ -54,15 +59,34 @@ tasks.register("updateDownloads") {
         if ("\"applicationId\": \"club.laindon.mesh\"" !in File(apk.parentFile, "output-metadata.json").readText()) {
             throw GradleException("Not published. The Android applicationId is no longer club.laindon.mesh.")
         }
+        val keys = java.security.KeyStore.getInstance(keystore, keyPassword.toCharArray())
+        val certificate = keys.getCertificate(keyAlias).encoded
+        val certificateHash = java.security.MessageDigest.getInstance("SHA-256").digest(certificate)
+            .joinToString("") { b -> "%02x".format(b) }
+        if (certificateHash != signer) {
+            throw GradleException("Not published. The key in $keystore is not the one updates have to be signed with.")
+        }
         val files = built.map { (to, from) ->
             from.copyTo(File(downloads, to), overwrite = true)
             val hash = java.security.MessageDigest.getInstance("SHA-256").digest(from.readBytes())
                 .joinToString("") { "%02x".format(it) }
             "    \"$to\": { \"sha256\": \"$hash\", \"size\": ${from.length()} }"
         }
+        // Once in the open for versions up to 0.11, which read only that, and once signed, for the rest.
+        // In the one file, so that GitHub's cache cannot serve one half with another version's other half.
+        val body = "  \"version\": $code,\n  \"name\": \"$name\",\n  \"files\": {\n" +
+            files.joinToString(",\n") + "\n  }"
+        val signed = "{\n$body\n}\n".toByteArray()
+        val signature = java.security.Signature.getInstance("SHA256withRSA").run {
+            initSign(keys.getKey(keyAlias, keyPassword.toCharArray()) as java.security.PrivateKey)
+            update("subspace-update/1\n".toByteArray()) // Updates.SIGNED_AS
+            update(signed)
+            sign()
+        }
+        val b64 = java.util.Base64.getUrlEncoder().withoutPadding()
         File(downloads, "version.json").writeText(
-            "{\n  \"version\": $code,\n  \"name\": \"$name\",\n  \"files\": {\n" +
-                files.joinToString(",\n") + "\n  }\n}\n"
+            "{\n$body,\n" + listOf("signed" to signed, "certificate" to certificate, "signature" to signature)
+                .joinToString(",\n") { (k, v) -> "  \"$k\": \"" + b64.encodeToString(v) + "\"" } + "\n}\n"
         )
     }
 }

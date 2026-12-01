@@ -1,6 +1,7 @@
 package club.laindon.mesh.update
 
 import club.laindon.mesh.Version
+import club.laindon.mesh.crypto.CryptoBox
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -13,14 +14,18 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import java.security.GeneralSecurityException
 import java.security.MessageDigest
+import java.security.Signature
+import java.security.cert.CertificateFactory
 
 /**
  * Finding and fetching a newer version. The only thing here that uses the internet, and only when
  * somebody presses the button: nothing checks by itself.
  *
- * The hash catches a broken or half-published download. It comes from the same place as the file, so
- * it does not prove who built it. On Android the APK's signature does that.
+ * `version.json` carries a signed copy of itself, made with the key the Android app is signed with, and
+ * only that copy is believed. So whoever has the GitHub account but not the key can publish nothing that
+ * installs. It signs the hash and size of each file, which is what ties the files to it.
  */
 object Updates {
 
@@ -42,14 +47,16 @@ object Updates {
     class Offer(val name: String, val url: String, val sha256: String, val size: Long)
 
     /** Null when this is already the newest. Blocks. */
-    fun check(file: String, base: String = BASE, current: Int = Version.CODE): Offer? {
+    fun check(
+        file: String, base: String = BASE, current: Int = Version.CODE, signer: String = Version.SIGNER,
+    ): Offer? {
         val text = open(base + "version.json") { input ->
             val out = ByteArrayOutputStream()
             input.pump(MAX_MANIFEST) { buffer, n -> out.write(buffer, 0, n) }
             String(out.toByteArray(), Charsets.UTF_8)
         }
         try {
-            val json = JSONObject(text)
+            val json = JSONObject(signed(JSONObject(text), signer))
             if (json.getInt("version") <= current) return null
             val entry = json.getJSONObject("files").getJSONObject(file)
             val size = entry.getLong("size")
@@ -59,6 +66,32 @@ object Updates {
             throw IOException("The update information on GitHub could not be read.", e)
         }
     }
+
+    /** The text that was signed, if [signer] signed it: the SHA-256 of a certificate, in hex. */
+    private fun signed(json: JSONObject, signer: String): String {
+        try {
+            val text = CryptoBox.unb64(json.getString("signed"))
+            val certificate = CryptoBox.unb64(json.getString("certificate"))
+            if (CryptoBox.hex(CryptoBox.sha256(certificate)) == signer.lowercase()) {
+                val key = CertificateFactory.getInstance("X.509").generateCertificate(certificate.inputStream()).publicKey
+                val check = Signature.getInstance("SHA256withRSA")
+                check.initVerify(key)
+                check.update(SIGNED_AS.toByteArray())
+                check.update(text)
+                if (check.verify(CryptoBox.unb64(json.getString("signature")))) return String(text, Charsets.UTF_8)
+            }
+        } catch (e: JSONException) {
+            // Not signed at all.
+        } catch (e: IllegalArgumentException) {
+            // Not base64.
+        } catch (e: GeneralSecurityException) {
+            // Not a certificate, or not a signature.
+        }
+        throw IOException("The update on GitHub is not signed by the people who make Subspace, so it was not used.")
+    }
+
+    /** In front of what is signed, so that this can never be taken for a signature on something else. */
+    private const val SIGNED_AS = "subspace-update/1\n"
 
     /** [to] exists afterwards only if the whole file came and matched. Blocks. [progress] is a percentage. */
     fun download(offer: Offer, to: File, progress: (Int) -> Unit) {

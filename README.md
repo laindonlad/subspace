@@ -40,8 +40,9 @@ and push the `subspace-downloads` clone, which sits beside this folder, and comm
 here. Every PC that publishes needs the same `.android\debug.keystore` in its user folder, for the signing
 reason above. Versions 0.4 to 0.8 were built with a different one, so nobody could install across 0.3 to
 0.4 or 0.8 to 0.9 without losing their identity. `updateDownloads` now refuses any key but
-`subspace.signer`, and runs the tests that an old identity still loads. The Windows downloads need no key:
-both keep the identity in `%LOCALAPPDATA%\Subspace`, which no update touches:
+`subspace.signer`, and runs the tests that an old identity still loads. Publishing for
+Windows needs that key as well: `version.json` is signed with it, and from 0.12 the Update button refuses
+anything else. Both Windows downloads keep the identity in `%LOCALAPPDATA%\Subspace`, which no update touches:
 
 ```powershell
 ./gradlew updateDownloads
