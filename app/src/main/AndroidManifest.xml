@@ -7,8 +7,8 @@
     <!-- INTERNET is needed to *open a socket at all* on Android, not to reach the internet.
          Hub mode binds one for the noticeboard page, and the optional TCP link to a PC hub binds
          another. Without this, NanoHTTPD fails with "Permission denied" and hub mode has no web
-         page. The app still has no code that resolves a public name or calls out of the building:
-         it only ever listens on, or dials, an address on the local network. -->
+         page. The one thing that calls out of the building is the Update button on the About
+         screen, and only when it is pressed. The mesh itself never does. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Android 12+ runtime Bluetooth permissions -->
@@ -42,6 +42,9 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- The Update button. Android still asks the person before anything is installed. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Only for scanning somebody's contact code, and only asked for when Scan is pressed. -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -80,6 +83,17 @@
             android:name=".service.MeshService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- Lets Android's installer read a downloaded update, and nothing else. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
+        </provider>
 
         <receiver
             android:name=".service.BootReceiver"

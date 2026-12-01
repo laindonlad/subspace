@@ -1,6 +1,8 @@
 package club.laindon.mesh.desktop
 
+import club.laindon.mesh.art.About
 import club.laindon.mesh.art.Art
+import club.laindon.mesh.desktop.ui.AboutScreen
 import club.laindon.mesh.desktop.ui.BoardScreen
 import club.laindon.mesh.desktop.ui.ClientModel
 import club.laindon.mesh.desktop.ui.InboxScreen
@@ -20,6 +22,7 @@ import club.laindon.mesh.desktop.ui.column
 import club.laindon.mesh.desktop.ui.iconRow
 import club.laindon.mesh.desktop.ui.label
 import club.laindon.mesh.desktop.ui.note
+import club.laindon.mesh.desktop.ui.onDoubleClick
 import club.laindon.mesh.desktop.ui.pad
 import java.awt.BorderLayout
 import java.awt.CardLayout
@@ -44,10 +47,15 @@ import kotlin.system.exitProcess
  * ### Why Swing
  *
  * It is in the JDK. Compose Desktop would read more like the Android UI, but it brings about
- * 80 MB of Skia native libraries per platform, and a club hub on an N100 should not need a
+ * 80 MB of Skia native libraries per platform, and a hub on an N100 should not need a
  * graphics toolkit download. The few Material-looking widgets are in `ui/Widgets.kt`.
  */
-class NodeWindow(private val node: DesktopNode, private val commands: Commands) {
+class NodeWindow(
+    private val node: DesktopNode,
+    private val commands: Commands,
+    /** What this was started with, so that an update can start the new version the same way. */
+    private val arguments: List<String>,
+) {
 
     private val model = ClientModel(node)
     private val frame = JFrame("Subspace — " + node.mailbox.me.shortCode)
@@ -65,6 +73,7 @@ class NodeWindow(private val node: DesktopNode, private val commands: Commands) 
     private val screens = LinkedHashMap<String, Screen>()
     private val navItems = LinkedHashMap<String, NavItem>()
     private var current = ""
+    private var before = ""
 
     fun show() {
         frame.iconImages = appIcons()
@@ -86,6 +95,10 @@ class NodeWindow(private val node: DesktopNode, private val commands: Commands) 
         screen("Board", Art.BOARD, BoardScreen(model) { navItems["Board"]?.badge = it })
         screen("Me", Art.PERSON, MeScreen(model))
         screen("Node", Art.HUB, NodeScreen(model, commands) { quit() })
+        // Not in the bar along the bottom: reached from the logo.
+        val about = AboutScreen(Updater(arguments), { open(before) }, { quit() })
+        screens[ABOUT] = about
+        deck.add(about.view, ABOUT)
 
         toastBar.background = Palette.VARIANT
         toastBar.border = pad(10, 16, 10, 16)
@@ -116,7 +129,12 @@ class NodeWindow(private val node: DesktopNode, private val commands: Commands) 
 
     private fun statusStrip(): JComponent {
         scene.border = pad(14, 18, 40, 18)
-        scene.add(iconRow(Logo(44), column(0, label("Subspace", Type.BRAND, Palette.TEXT), mode, linked)))
+        val logo = Logo(44).apply { toolTipText = "Double-click: " + About.TITLE }
+        onDoubleClick(logo) {
+            open(ABOUT)
+            (screens[ABOUT] as AboutScreen).top()
+        }
+        scene.add(iconRow(logo, column(0, label("Subspace", Type.BRAND, Palette.TEXT), mode, linked)))
         status.border = pad(6, 4, 0, 4)
         return JPanel(VStack()).apply {
             background = Palette.INK
@@ -135,6 +153,7 @@ class NodeWindow(private val node: DesktopNode, private val commands: Commands) 
     }
 
     private fun open(name: String) {
+        if (name == ABOUT && current != ABOUT) before = current
         current = name
         (deck.layout as CardLayout).show(deck, name)
         navItems.forEach { (key, item) ->
@@ -163,6 +182,7 @@ class NodeWindow(private val node: DesktopNode, private val commands: Commands) 
     }
 
     private companion object {
+        const val ABOUT = "About"
         const val REFRESH_MS = 1_000
         const val TOAST_MS = 4_000
     }

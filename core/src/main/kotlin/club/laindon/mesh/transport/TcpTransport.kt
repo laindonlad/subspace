@@ -7,7 +7,7 @@ import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * The mesh over TCP, on whatever local network exists — the hub's own hotspot, a club router on
+ * The mesh over TCP, on whatever local network exists — the hub's own hotspot, a router on
  * 12 volts, or an Ethernet cable between two machines on a bench.
  *
  * This is not a replacement for Bluetooth and it is emphatically not for the internet. It exists

@@ -225,7 +225,7 @@ class Commands(private val node: DesktopNode) {
         return all.mapIndexed { i, c ->
             pad((i + 1).toString() + ".", 4) + pad(Identity.shortCodeFor(c.mailboxId), 10) +
                 pad(c.name, 24) + (if (c.isHub) "hub  " else "") + when {
-                    c.clubSigned -> "club-signed"
+                    c.clubSigned -> "registered in person"
                     c.confirmed -> ""
                     else -> "met nearby, not confirmed"
                 }

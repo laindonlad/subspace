@@ -13,11 +13,16 @@ import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.data.Blocked
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.MeshRecord
+import club.laindon.mesh.update.Updates
+import club.laindon.mesh.util.MeshLog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class MeshViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -71,6 +76,41 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     val serviceWanted: Boolean get() = prefs.serviceEnabled
+
+    /** The About screen is up. */
+    var about by mutableStateOf(false)
+
+    private val updater = Updater(app)
+
+    var updating by mutableStateOf(false)
+        private set
+
+    var updateStatus by mutableStateOf("")
+        private set
+
+    /** Downloaded, and not installed yet: Android may not have let the installer come to the front. */
+    var update by mutableStateOf<File?>(null)
+        private set
+
+    fun update() {
+        if (updating) return
+        updating = true
+        viewModelScope.launch {
+            try {
+                val apk = update?.takeIf { it.exists() } ?: withContext(Dispatchers.IO) {
+                    updater.fetch { text -> viewModelScope.launch { updateStatus = text } }
+                }
+                update = apk
+                if (apk != null) updater.install(apk)
+            } catch (e: Exception) {
+                MeshLog.w("MeshViewModel", "update failed", e)
+                update = null
+                updateStatus = Updates.reason(e)
+            } finally {
+                updating = false
+            }
+        }
+    }
 
     fun contactCode(): String = mailbox.me.contactString(displayName.ifBlank { myShortCode })
 

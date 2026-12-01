@@ -197,7 +197,7 @@ class FileSettings(file: File) : PropertyFile(file, "Subspace node settings"), S
  * On Windows the directory is under the user profile, so another user account cannot read it, but
  * anything running as this user can. The [SecretStore] TODO applies here as much as on Android:
  * the proper fix on Windows is DPAPI (`CryptProtectData`), which ties the file to this user
- * account so a copy of it is useless elsewhere. Worth doing before the club holds real traffic.
+ * account so a copy of it is useless elsewhere. Worth doing before the hub holds real traffic.
  */
 class FileSecretStore(file: File) : PropertyFile(file, "Subspace keys - BACK THIS UP, GUARD IT"),
     SecretStore {

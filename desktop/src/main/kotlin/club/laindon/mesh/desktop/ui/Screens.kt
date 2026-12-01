@@ -1,5 +1,6 @@
 package club.laindon.mesh.desktop.ui
 
+import club.laindon.mesh.art.About
 import club.laindon.mesh.art.Art
 import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.core.Rooms
@@ -9,6 +10,10 @@ import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.MeshRecord
 import club.laindon.mesh.desktop.AsciiQr
 import club.laindon.mesh.desktop.Commands
+import club.laindon.mesh.desktop.Updater
+import club.laindon.mesh.update.Updates
+import club.laindon.mesh.util.MeshLog
+import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Graphics
 import java.awt.Toolkit
@@ -26,6 +31,7 @@ import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
+import kotlin.concurrent.thread
 
 /*
  * The phone's screens (`Screens.kt` in `:app`), in the same order with the same words, plus the
@@ -115,6 +121,60 @@ internal interface Screen {
 
     /** Once a second while this screen is the one showing. */
     fun tick() = Unit
+}
+
+// ---- about ----------------------------------------------------------------
+
+internal class AboutScreen(
+    private val updater: Updater,
+    onBack: () -> Unit,
+    private val onQuit: () -> Unit,
+) : Screen {
+
+    private val status = note(" ")
+    private val update: Pill = Pill(About.UPDATE, filled = true, icon = Art.DOWNLOAD) { update() }
+
+    private val parts = scrolling(
+        ScreenBody(
+            heading(About.TITLE),
+            *About.PARTS.map { part ->
+                Card().apply {
+                    add(section(part.icon, part.title))
+                    add(WrapText(part.text).apply { isFocusable = false })
+                }
+            }.toTypedArray(),
+            Card().apply {
+                add(section(Art.DOWNLOAD, About.UPDATE_TITLE))
+                add(WrapText(About.UPDATE_NOTE).apply { isFocusable = false })
+                add(inline(update))
+                add(status)
+            },
+        )
+    )
+
+    // Back stays put while the rest scrolls.
+    override val view: JComponent = JPanel(BorderLayout()).apply {
+        background = Palette.INK
+        add(inline(Pill("Back", icon = Art.BACK, action = onBack)).apply { border = pad(12, 16, 4, 16) }, BorderLayout.NORTH)
+        add(parts, BorderLayout.CENTER)
+    }
+
+    fun top() = parts.toTop()
+
+    private fun update() {
+        update.isEnabled = false
+        thread(name = "update", isDaemon = true) {
+            val say = { text: String -> SwingUtilities.invokeLater { status.put(text) } }
+            val ready = try {
+                updater.run(say)
+            } catch (e: Exception) {
+                MeshLog.d("Updater", "update failed: $e")
+                say(Updates.reason(e))
+                false
+            }
+            SwingUtilities.invokeLater { if (ready) onQuit() else update.isEnabled = true }
+        }
+    }
 }
 
 // ---- inbox ----------------------------------------------------------------
@@ -384,7 +444,7 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
         people.replaceWith(contacts.flatMap { c ->
             val chosen = c.mailboxId == selected
             val about = shortOf(c.mailboxId) + (if (c.isHub) " - hub" else "") + when {
-                c.clubSigned -> " - registered at the club"
+                c.clubSigned -> " - registered in person"
                 c.confirmed -> ""
                 else -> " - met nearby, not confirmed"
             }

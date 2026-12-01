@@ -9,7 +9,7 @@ import java.awt.image.BufferedImage
 /**
  * The mailbox contact code as something a phone camera can read off this screen.
  *
- * Key registration happens in person at the club, which means someone standing in front of the
+ * Key registration happens in person at the hub, which means someone standing in front of the
  * hub machine with a phone. A QR code on the screen is the whole of that exchange, so it is worth
  * having in both front ends: a real image in the window, and a block of characters in the console
  * for when the node is being driven over SSH or from a terminal on a headless box.

@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * [Transport.Peer] carries the advertised name, the hub flag and the short code, which Nearby
  * supplied from its discovery layer. A stream has no discovery layer, so the **first frame on
- * every link, in both directions, is the advertise string** — the same `H|LDN-7K3F|Club hub`
+ * every link, in both directions, is the advertise string** — the same `H|LDN-7K3F|Main hub`
  * form [Transport.advertiseName] builds. It is positional rather than tagged, because both sides
  * write it before reading anything, so there is nothing it could be confused with.
  *

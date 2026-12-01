@@ -46,7 +46,7 @@ import java.util.concurrent.TimeUnit
  * clear air around it, which is where the range actually comes from — not from the PC being a PC.
  *
  * The cost is watts. An N100 mini PC draws 6–10 W against a phone's 1–2, so on a battery bank
- * that is a real trade and the club should size the bank for it.
+ * that is a real trade and its owner should size the bank for it.
  */
 class DesktopNode(dataDirectory: File) {
 

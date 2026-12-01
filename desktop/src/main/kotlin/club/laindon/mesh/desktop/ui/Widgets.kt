@@ -479,6 +479,16 @@ internal fun onClick(target: Component, action: () -> Unit) {
     if (target is Container) target.components.forEach { onClick(it, action) }
 }
 
+/** On the second press, not the second click: a click is lost if the mouse moves at all during it. */
+internal fun onDoubleClick(target: Component, action: () -> Unit) {
+    target.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+    target.addMouseListener(object : MouseAdapter() {
+        override fun mousePressed(e: MouseEvent) {
+            if (e.clickCount == 2 && e.button == MouseEvent.BUTTON1) action()
+        }
+    })
+}
+
 /** [quiet] has no outline, for the actions repeated on every card. */
 internal class Pill(
     text: String,

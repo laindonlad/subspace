@@ -55,7 +55,7 @@ interface Transport {
     companion object {
         /**
          * What a device advertises before any bytes are exchanged: mode, short code and name,
-         * e.g. "H|LDN-7K3F|Club hub". Mode lets a phone prefer hubs over other phones, and the
+         * e.g. "H|LDN-7K3F|Main hub". Mode lets a phone prefer hubs over other phones, and the
          * short code is a hint only — nothing is trusted until the signed handshake.
          */
         fun advertiseName(isHub: Boolean, shortCode: String, displayName: String): String {

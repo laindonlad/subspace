@@ -66,7 +66,7 @@ object AndroidMesh {
 /**
  * App-private SharedPreferences. Same storage the keys were in before the split, under the same
  * file name, so an install that already has an identity keeps it — a new mailbox ID would mean a
- * new address and another trip to the club to re-register.
+ * new address and another trip in person to re-register.
  *
  * The Keystore TODO on [SecretStore] still stands.
  */

@@ -55,10 +55,10 @@ fun main(rawArguments: Array<String>) {
             exitProcess(2)
         }
         SwingUtilities.invokeLater {
-            // Windows' own look and feel: a club volunteer should not have to wonder whether this
+            // Windows' own look and feel: a volunteer should not have to wonder whether this
             // is a real application.
             runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
-            NodeWindow(node, commands).show()
+            NodeWindow(node, commands, rawArguments.toList()).show()
         }
     } else {
         Console(node, commands).run()
@@ -97,7 +97,7 @@ private class Arguments(private val raw: Array<String>) {
 }
 
 private val USAGE = """
-    Subspace — the Laindon club mesh, on a PC.
+    Subspace — the mesh, on a PC.
 
       subspace                 open a window, or the console if there is no display
       subspace --console       console only

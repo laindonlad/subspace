@@ -156,7 +156,7 @@ class Mailbox(
     /**
      * Our own key announcement: body is signPk || boxPk || name. Anyone can check that the
      * mailbox ID really is the hash of those keys, so a key reaches people without a directory.
-     * The club's signature over the same record is what later turns this into a vouched identity.
+     * A registrar's signature over the same record is what later turns this into a vouched identity.
      */
     private suspend fun publishKeyReg() {
         val name = prefs.displayName.ifBlank { me.shortCode }
@@ -219,7 +219,7 @@ class Mailbox(
     /**
      * Tell the hubs, and the people, whose address the owner has checked. Sealed to each, so a phone
      * carrying it cannot read it. Hubs use it to send mail the right way, and so do friends' phones,
-     * before their message has reached any hub. Unconfirmed names get nothing: until the club
+     * before their message has reached any hub. Unconfirmed names get nothing: until a registrar
      * signs keys, anyone can call themselves a hub, or a friend.
      *
      * The hubs' copy also carries who we have blocked, so they can drop that mail for us.

@@ -12,7 +12,7 @@ data class Contact(
     val signPublic: ByteArray,
     val boxPublic: ByteArray,
     val homeHub: String? = null,
-    /** True once the club's signing key has vouched for this identity (keyreg record seen). */
+    /** True once the registrar's signing key has vouched for this identity (keyreg record seen). */
     val clubSigned: Boolean = false,
     val addedAt: Long = System.currentTimeMillis(),
     /**
@@ -28,7 +28,7 @@ data class Contact(
     /** When [homeHub] was declared, so that an old declaration cannot replace a newer one. */
     @ColumnInfo(defaultValue = "0") val homeHubAt: Long = 0,
 ) {
-    /** Someone vouches for the name as well as the keys: the owner of this device, or the club. */
+    /** Someone vouches for the name as well as the keys: the owner of this device, or the registrar. */
     val trusted: Boolean get() = confirmed || clubSigned
 
     // The mailbox ID is the hash of both keys, so the arrays need no comparing. Everything that can

@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,9 +18,11 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,6 +37,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,13 +52,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import club.laindon.mesh.art.About
 import club.laindon.mesh.art.Art
 import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.core.Rooms
@@ -250,7 +259,7 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
                         )
                         Text(
                             shortOf(contact.mailboxId) + (if (contact.isHub) " - hub" else "") + when {
-                                contact.clubSigned -> " - registered at the club"
+                                contact.clubSigned -> " - registered in person"
                                 contact.confirmed -> ""
                                 else -> " - met nearby, not confirmed"
                             },
@@ -915,6 +924,62 @@ private fun Copies(vm: MeshViewModel) {
     }
 }
 
+// ---- about --------------------------------------------------------------
+
+/** Drawn over the tabs rather than instead of them, so that a half-written message is still there after. */
+@Composable
+fun AboutScreen(vm: MeshViewModel, onBack: () -> Unit) {
+    val focus = LocalFocusManager.current
+    LaunchedEffect(Unit) { focus.clearFocus() } // or the keyboard stays up over it
+    BackHandler(onBack = onBack)
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
+            TextButton(onClick = onBack) { Labelled(Art.BACK, "Back") }
+            LazyColumn {
+                item {
+                    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Logo(40.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(About.TITLE, style = MaterialTheme.typography.headlineSmall)
+                    }
+                }
+                items(About.PARTS) { part ->
+                    Panel(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Column(Modifier.padding(16.dp)) {
+                            Section(part.icon, part.title)
+                            Text(
+                                part.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                    }
+                }
+                item {
+                    Panel(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Column(Modifier.padding(16.dp)) {
+                            Section(Art.DOWNLOAD, About.UPDATE_TITLE)
+                            Text(
+                                About.UPDATE_NOTE,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
+                            Button(onClick = { vm.update() }, enabled = !vm.updating) {
+                                Labelled(Art.DOWNLOAD, if (vm.update == null) About.UPDATE else "Install update")
+                            }
+                            if (vm.updateStatus.isNotEmpty()) Text(
+                                vm.updateStatus,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ---- shared bits --------------------------------------------------------
 
 @Composable
@@ -936,7 +1001,16 @@ private fun StatusStrip(vm: MeshViewModel) {
                 Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 36.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Logo(40.dp)
+                Logo(
+                    40.dp,
+                    Modifier
+                        .pointerInput(vm) { detectTapGestures(onDoubleTap = { vm.about = true }) }
+                        // A screen reader's double tap is a click, so it needs one to press.
+                        .semantics {
+                            contentDescription = About.TITLE
+                            onClick { vm.about = true; true }
+                        },
+                )
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text(

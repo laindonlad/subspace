@@ -1,0 +1,46 @@
+package club.laindon.mesh.art
+
+import club.laindon.mesh.Version
+
+/** The words on the About screen, here so that the phone and the PC say the same thing. */
+object About {
+
+    class Part(val icon: Art.Icon, val title: String, val text: String)
+
+    const val TITLE = "About Subspace"
+
+    const val UPDATE = "Check for updates"
+    const val UPDATE_TITLE = "Version " + Version.NAME
+    const val UPDATE_NOTE =
+        "Looks on GitHub for a newer version, then downloads and installs it. This is the only thing " +
+            "that needs the internet, and it happens only when you press the button. It downloads up to 30 MB."
+
+    val PARTS = listOf(
+        Part(
+            Art.PEOPLE, "What it is for",
+            "A grid-down communication app. It helps local communities stay in touch and share " +
+                "information when the usual networks are not working.",
+        ),
+        Part(
+            Art.BLUETOOTH, "Works on Bluetooth",
+            "It needs no internet, no Wi-Fi and no mobile signal. Wi-Fi and mobile data can be turned " +
+                "off to save power. Just keep Bluetooth on.",
+        ),
+        Part(
+            Art.PHONE, "What it runs on",
+            "Any Android device with Bluetooth should be able to run the app, if it has Android 7 or " +
+                "newer and Google Play services. Android 12 and older also need location turned on to " +
+                "find other phones.",
+        ),
+        Part(
+            Art.HUB, "With a PC",
+            "On a Windows PC with Bluetooth it can act as a central hub and mailbox server. It holds " +
+                "messages and notices and passes them to phones as they come by.",
+        ),
+        Part(
+            Art.HOPS, "Without a PC",
+            "If no PC is set up, phones just exchange messages and notices between themselves as " +
+                "people meet.",
+        ),
+    )
+}

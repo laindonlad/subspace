@@ -13,9 +13,9 @@ import java.util.UUID
  * library that implemented it has been unmaintained since 2008 — so this calls Windows itself
  * through JNA. Two system libraries do everything we need:
  *
- *  - **BluetoothApis.dll** lists the devices this PC is paired with, so a hub discovers the club's
+ *  - **BluetoothApis.dll** lists the devices this PC is paired with, so a hub discovers its
  *    phones from the Windows pairing list rather than running a Bluetooth inquiry. No scanning,
- *    no channel saturation, and the pairing is a deliberate act by a human at the club.
+ *    no channel saturation, and the pairing is a deliberate act by a human at the hub.
  *  - **ws2_32.dll** opens the actual link. Windows exposes RFCOMM as a Winsock address family
  *    (`AF_BTH`), so once the socket is open it is an ordinary stream and
  *    [club.laindon.mesh.transport.StreamFraming] handles the rest.
@@ -175,7 +175,7 @@ object WinBluetooth {
                 .joinToString(":") { String.format("%02X", it) }
 
         /**
-         * Major device class 0x01 is a computer, 0x02 a phone. Anything else paired to a club hub
+         * Major device class 0x01 is a computer, 0x02 a phone. Anything else paired to a hub
          * — headsets, keyboards, a car stereo — has no Subspace service and dialling it is a
          * wasted few seconds every cycle.
          */

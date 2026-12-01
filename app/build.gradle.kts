@@ -13,8 +13,8 @@ android {
         applicationId = "club.laindon.mesh"
         minSdk = 24          // Android 7.0 — covers the old phones likely to become hubs
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1-test"
+        versionCode = providers.gradleProperty("subspace.version").get().toInt()
+        versionName = providers.gradleProperty("subspace.versionName").get()
     }
 
     buildTypes {

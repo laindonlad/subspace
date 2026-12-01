@@ -13,7 +13,7 @@ import java.util.Locale
 
 /**
  * The hub's web page, for everyone the app cannot reach: iPhones, old handsets, and people
- * without a smartphone being helped by someone at the club.
+ * without a smartphone being helped by someone at the hub.
  *
  * It serves three things over the hub's own Wi-Fi, with no internet anywhere:
  *
@@ -80,7 +80,7 @@ class HubWebServer(
 
         return html(
             """
-            <h1>Laindon Club noticeboard</h1>
+            <h1>Subspace noticeboard</h1>
             <p class=sub>This hub is <strong>${esc(mailbox.me.shortCode)}</strong>. No internet is
             involved: this page comes from a phone in the building.</p>
             ${banner(message)}
@@ -197,7 +197,7 @@ class HubWebServer(
         <head>
           <meta charset=utf-8>
           <meta name=viewport content="width=device-width, initial-scale=1">
-          <title>Laindon Club mesh</title>
+          <title>Subspace</title>
           <style>
             body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
                    margin: 0 auto; padding: 20px 16px 48px; max-width: 34rem;

@@ -4,10 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-An Android app, plus a Windows PC node sharing the same mesh code, that lets Laindon residents
+An Android app, plus a Windows PC node sharing the same mesh code, that lets people nearby
 exchange short messages with no mobile network, no internet and no mains power. Messages hop between phones and wait in mailboxes until the owner
-collects them. Low power is the design aim throughout. The club (Laindon Community Centre) runs
-as an emergency hub when the grid is down, and this app is the communications layer feeding it.
+collects them. Low power is the design aim throughout. **The product names no organisation**: no "Laindon Club" or "the club" in screens,
+web pages, help or comments. The package name and the `LDN-` code prefix are only identifiers.
 
 Two documents hold the context the code cannot:
 
@@ -17,7 +17,7 @@ Two documents hold the context the code cannot:
 - `README.md` — build and install steps, the field-test procedure, and the honest list of what is
   not implemented yet.
 
-Status: a **test build** for a 4–6 phone trial, plus a PC node for the club hub. All
+Status: a **test build** for a 4–6 phone trial, plus a PC node for a hub. All
 three modules compile and lint passes, but nothing has been field-tested. The mesh has tests, in
 `desktop/src/test`, because `:desktop` has a real store to run it on.
 
@@ -52,6 +52,17 @@ Versions are pinned in the root `build.gradle.kts`: AGP 8.6.1, Gradle 8.9, Kotli
 KSP 2.0.20-1.0.25, compileSdk 35, minSdk 24. Core library desugaring is on in `:app` because `:core`
 uses `java.util.Base64`, which Android only has from API 26.
 
+## Saving and publishing
+
+Standing instructions from the user, so there is no need to ask each time:
+
+- **Save project changes here**: when a piece of work is done and its tests pass, commit it and push to
+  `origin` (`laindonlad/subspace`, private).
+- **When the apps are compiled, publish them too**: raise `subspace.version`, run `./gradlew updateDownloads`,
+  then commit and push `../subspace-downloads` (public). It holds only the two apps, its README and
+  `version.json`. Without a higher version no app sees the build as newer. A build made only to check that
+  something compiles is not a release.
+
 ## Architecture
 
 Three Gradle modules. `:core` is plain Kotlin/JVM and **must not import `android.*`** — that
@@ -69,8 +80,10 @@ to be kept in agreement.
   transport/   Transport interface; StreamTransport, StreamFraming, QueueInputStream,
                TcpTransport, MultiTransport, PeerCooldown
   hub/         HubWebServer (noticeboard page) — both platforms serve the same one
+  update/      Updates: the About screen's Update button. Reads version.json in the public downloads repo
   util/        MeshLog (each platform installs a sink)
-  art/         Art: icons, logo, the scene and its colours, as path data. Nothing in it draws
+  art/         Art: icons, logo, the scene and its colours, as path data. Nothing in it draws.
+               About: the words of the About screen (double-click the logo), for both apps
 
 :app         Android
   ui/          Compose screens, watching MeshState and MeshViewModel
@@ -287,7 +300,12 @@ not inline.
 - **Hub phones held at 100% charge swell.** The UI says so; keep saying so.
 - **`INTERNET` is needed to open a socket at all on Android**, not to reach the internet. Hub
   mode binds one for the noticeboard page; without the permission NanoHTTPD fails with
-  "Permission denied". The manifest comment explains why it is there, and it should stay.
+  "Permission denied". The manifest comment explains why it is there, and it should stay. The Update
+  button is the only thing that uses the internet, and only when pressed. Never check by itself.
+- **Publishing**: raise `subspace.version` in `gradle.properties`, then `./gradlew updateDownloads`, which
+  writes to `../subspace-downloads`, a clone of the **public** repository, then commit and push that one. This
+  source is **private**: never push any of it, or its commit email, there. On
+  the PC `Swap.java` replaces `lib` after the app closes; it must need nothing but the JDK.
 - **A PC hub needs no pairing, but the phone's "Answer a PC hub" switch must be on** (the default).
   On the paired fallback, `service not found (10108)` means paired but not listening.
 - **A phone's BLE address changes about every 15 minutes.** Never key anything lasting on it.

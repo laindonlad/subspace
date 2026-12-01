@@ -19,6 +19,26 @@ kotlin {
     }
 }
 
+// The number in gradle.properties, where both apps can read it.
+val generateVersion by tasks.registering {
+    val code = providers.gradleProperty("subspace.version").get()
+    val name = providers.gradleProperty("subspace.versionName").get()
+    val folder = layout.buildDirectory.dir("generated/version")
+    inputs.property("code", code)
+    inputs.property("name", name)
+    outputs.dir(folder)
+    doLast {
+        folder.get().file("Version.kt").asFile.writeText(
+            "package club.laindon.mesh\n\nobject Version {\n    const val CODE = $code\n" +
+                "    const val NAME = \"$name\"\n}\n"
+        )
+    }
+}
+
+kotlin.sourceSets.main {
+    kotlin.srcDir(generateVersion)
+}
+
 dependencies {
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
 

@@ -1,4 +1,4 @@
-# Subspace — grid-down mesh messaging for Laindon Club
+# Subspace — grid-down mesh messaging
 
 The communications layer described in
 [Grid-Down Mesh Messaging — Hand-off.md](Grid-Down%20Mesh%20Messaging%20—%20Hand-off.md).
@@ -13,8 +13,8 @@ hand to residents — see [What is not done yet](#what-is-not-done-yet).
 
 | For | File | What you need |
 | --- | --- | --- |
-| **Android phone** | [**subspace-android.apk**](downloads/subspace-android.apk?raw=true) | Android 7 or newer, with Google Play services |
-| **Windows PC** | [**subspace-windows.zip**](downloads/subspace-windows.zip?raw=true) | 64-bit Windows 10 version 2004 or newer, and Java 17 or newer |
+| **Android phone** | [**subspace-android.apk**](https://github.com/laindonlad/subspace-downloads/raw/main/subspace-android.apk) | Android 7 or newer, with Google Play services |
+| **Windows PC** | [**subspace-windows.zip**](https://github.com/laindonlad/subspace-downloads/raw/main/subspace-windows.zip) | 64-bit Windows 10 version 2004 or newer, and Java 17 or newer |
 
 - **Phone:** open the APK on the phone and allow the install when Android asks. Then follow
   [First run on a test phone](#first-run-on-a-test-phone).
@@ -24,13 +24,16 @@ hand to residents — see [What is not done yet](#what-is-not-done-yet).
 These are test builds. The APK is signed with the debug key of the PC that built it, so one built on
 another PC will not install over it, and uninstalling first deletes that phone's keys and messages.
 
-In a copy of the code, the same files are in [downloads/](downloads/). They do not update
-themselves; after changing the code, rebuild and copy them across (JDK 21, PowerShell):
+**To update:** double-click the logo, then press **Check for updates**. It reads
+`version.json` in the public [subspace-downloads](https://github.com/laindonlad/subspace-downloads) repository, which holds
+the built apps and none of this source. Nothing checks by itself. Versions before 0.2 have no such button.
+
+To publish a version, put up `subspace.version` in `gradle.properties`, run this (JDK 21), then commit
+and push the `subspace-downloads` clone, which sits beside this folder, and commit `gradle.properties`
+here. Always build on the same PC, for the signing reason above:
 
 ```powershell
-./gradlew :app:assembleDebug :desktop:distZip
-Copy-Item app/build/outputs/apk/debug/app-debug.apk downloads/subspace-android.apk
-Copy-Item desktop/build/distributions/subspace.zip downloads/subspace-windows.zip
+./gradlew updateDownloads
 ```
 
 ## What it does
@@ -48,7 +51,7 @@ Copy-Item desktop/build/distributions/subspace.zip downloads/subspace-windows.zi
 - **Encrypted end to end.** Ed25519 signatures, and a sealed box only the recipient can open.
   A hub cannot read the post it is holding, and nor can a courier.
 - **Noticeboard.** Public signed notices for needs, supplies and roll call — the records that
-  will later feed the club's emergency hub system.
+  will later feed an emergency hub system.
 - **Rooms.** The board is split into rooms, starting with General. Choose one to read, search and
   post in it, or add your own. A notice carries its room's name as the first line of its text
   (`Room: First aid`), so a room needs no setting up anywhere else: others see it when the first
@@ -57,7 +60,7 @@ Copy-Item desktop/build/distributions/subspace.zip downloads/subspace-windows.zi
   said. **Reply** on a notice starts a thread under it, in public, up to four levels deep.
 - **The picture at the top is live.** The ringed dot is this device, amber for a hub, and one link lights
   for each device linked now, up to five. It goes grey when the mesh is stopped. A tick on somebody's
-  disc means you, or the club, have confirmed them; the colour and letters are only decoration.
+  disc means you, or a registrar, have confirmed them; the colour and letters are only decoration.
 - **Unread counts.** The Inbox and Board icons show how many items are new. A message is read when you
   tap it; a notice when you open its room.
 - **Buzz and pip.** The phone vibrates and pips once for a new notice and twice for mail to you. What
@@ -318,13 +321,13 @@ Two choices were made here that the hand-off doc left open:
 
 Identity is also slightly different from the doc: a mailbox ID is the hash of **both** public
 keys (signing and encryption), not one. The useful consequence is that an address proves its own
-keys, so a stranger's key can be checked with no directory and no club signature — which is what
+keys, so a stranger's key can be checked with no directory and no central signature — which is what
 lets two phones that have never met exchange mail at all.
 
 ## What is not done yet
 
-- **No club key signing.** `keyreg` records exist and are self-proving, but nothing yet signs
-  them as "registered at the club", and hubs accept mail from any key rather than only vouched
+- **No registrar key signing.** `keyreg` records exist and are self-proving, but nothing yet signs
+  them as "registered in person", and hubs accept mail from any key rather than only vouched
   ones. The abuse controls in the doc depend on this.
 - **Secret keys are in app-private storage**, not the Android Keystore. Fine for a field test,
   not for real messages. Marked `TODO` in `crypto/Identity.kt`.

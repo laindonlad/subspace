@@ -6,3 +6,31 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
     id("com.google.devtools.ksp") version "2.0.20-1.0.25" apply false
 }
+
+// Builds both apps into the clone of the public subspace-downloads repository beside this one, with the
+// version.json that the Update button reads. Only built files go there: this source is private.
+tasks.register("updateDownloads") {
+    dependsOn(":app:assembleDebug", ":desktop:distZip")
+    val built = mapOf(
+        "subspace-android.apk" to file("app/build/outputs/apk/debug/app-debug.apk"),
+        "subspace-windows.zip" to file("desktop/build/distributions/subspace.zip"),
+    )
+    val downloads = file("../subspace-downloads")
+    val code = providers.gradleProperty("subspace.version").get()
+    val name = providers.gradleProperty("subspace.versionName").get()
+    doLast {
+        if (!File(downloads, ".git").exists()) {
+            throw GradleException("Clone the subspace-downloads repository to $downloads first.")
+        }
+        val files = built.map { (to, from) ->
+            from.copyTo(File(downloads, to), overwrite = true)
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(from.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            "    \"$to\": { \"sha256\": \"$hash\", \"size\": ${from.length()} }"
+        }
+        File(downloads, "version.json").writeText(
+            "{\n  \"version\": $code,\n  \"name\": \"$name\",\n  \"files\": {\n" +
+                files.joinToString(",\n") + "\n  }\n}\n"
+        )
+    }
+}
