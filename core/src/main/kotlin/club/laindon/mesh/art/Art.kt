@@ -63,6 +63,10 @@ object Art {
     )
     val PHONE = Icon(box(6.5f, 3f, 11f, 18f, 2.2f) + "M10.5 18 L13.5 18")
     val DOWNLOAD = Icon("M12 4 L12 15 M7.5 10.5 L12 15 L16.5 10.5 M4.5 19.5 L19.5 19.5")
+    val SHARE = Icon(
+        "M7.2 10.9 L15.8 6.6 M7.2 13.1 L15.8 17.4",
+        ring(5f, 12f, 2.4f) + ring(18f, 5.5f, 2.4f) + ring(18f, 18.5f, 2.4f),
+    )
     val HOME = Icon("M4 11.5 L12 4.5 L20 11.5 M6 10 L6 19.5 L18 19.5 L18 10 M10 19.5 L10 14 L14 14 L14 19.5")
     val BATTERY = Icon(box(3f, 8f, 16f, 8.5f, 2f) + "M21.5 11 L21.5 13.5", "M5.5 10.5 L12 10.5 L12 14 L5.5 14 Z")
     val KEY = Icon(ring(8f, 15.5f, 4f) + "M11 12.5 L19.5 4 M16 7.5 L19 10.5")

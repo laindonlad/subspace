@@ -1,6 +1,7 @@
 package club.laindon.mesh.ui
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -929,6 +930,7 @@ private fun Copies(vm: MeshViewModel) {
 /** Drawn over the tabs rather than instead of them, so that a half-written message is still there after. */
 @Composable
 fun AboutScreen(vm: MeshViewModel, onBack: () -> Unit) {
+    val context = LocalContext.current
     val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.clearFocus() } // or the keyboard stays up over it
     BackHandler(onBack = onBack)
@@ -958,6 +960,19 @@ fun AboutScreen(vm: MeshViewModel, onBack: () -> Unit) {
                 item {
                     Panel(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         Column(Modifier.padding(16.dp)) {
+                            Section(Art.SHARE, About.SHARE_TITLE)
+                            Text(
+                                About.SHARE_NOTE,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
+                            Button(onClick = { shareLink(context) }) { Labelled(Art.SHARE, About.SHARE) }
+                        }
+                    }
+                }
+                item {
+                    Panel(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Column(Modifier.padding(16.dp)) {
                             Section(Art.DOWNLOAD, About.UPDATE_TITLE)
                             Text(
                                 About.UPDATE_NOTE,
@@ -978,6 +993,15 @@ fun AboutScreen(vm: MeshViewModel, onBack: () -> Unit) {
             }
         }
     }
+}
+
+/** Android's own share list: texts, email and whatever else is on the phone. */
+private fun shareLink(context: Context) {
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_SUBJECT, About.SHARE_TITLE)
+        .putExtra(Intent.EXTRA_TEXT, About.SHARE_TEXT)
+    context.startActivity(Intent.createChooser(send, About.SHARE_TITLE))
 }
 
 // ---- shared bits --------------------------------------------------------

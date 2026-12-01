@@ -1,6 +1,7 @@
 package club.laindon.mesh.art
 
 import club.laindon.mesh.Version
+import club.laindon.mesh.update.Updates
 
 /** The words on the About screen, here so that the phone and the PC say the same thing. */
 object About {
@@ -14,6 +15,16 @@ object About {
     const val UPDATE_NOTE =
         "Looks on GitHub for a newer version, then downloads and installs it. This is the only thing " +
             "that needs the internet, and it happens only when you press the button. It downloads up to 30 MB."
+
+    const val SHARE = "Share download link"
+    const val SHARE_COPY = "Copy download link"
+    const val SHARE_TITLE = "Share Subspace"
+    const val SHARE_NOTE =
+        "Gives someone a link to the Android app on GitHub. Sending the link and downloading the app both " +
+            "need the internet, so do it while there is some."
+    const val SHARE_TEXT =
+        "Subspace: short messages between people nearby, with no internet or mobile signal. " +
+            "Download the Android app: " + Updates.APK_LINK
 
     val PARTS = listOf(
         Part(

@@ -28,6 +28,9 @@ object Updates {
     const val ZIP = "subspace-windows.zip"
     const val BASE = "https://raw.githubusercontent.com/laindonlad/subspace-downloads/main/"
 
+    /** For people rather than the app: the same link as in the downloads README. */
+    const val APK_LINK = "https://github.com/laindonlad/subspace-downloads/raw/main/$APK"
+
     private const val TIMEOUT_MS = 20_000
     private const val MAX_MANIFEST = 64L * 1024
     private const val MAX_FILE = 200L * 1024 * 1024

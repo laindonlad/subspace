@@ -134,6 +134,12 @@ internal class AboutScreen(
     private val status = note(" ")
     private val update: Pill = Pill(About.UPDATE, filled = true, icon = Art.DOWNLOAD) { update() }
 
+    private val copied = note(" ")
+    private val share = Pill(About.SHARE_COPY, filled = true, icon = Art.COPY) {
+        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(About.SHARE_TEXT), null)
+        copied.put("Copied. Paste it into an email or a message.")
+    }
+
     private val parts = scrolling(
         ScreenBody(
             heading(About.TITLE),
@@ -143,6 +149,12 @@ internal class AboutScreen(
                     add(WrapText(part.text).apply { isFocusable = false })
                 }
             }.toTypedArray(),
+            Card().apply {
+                add(section(Art.SHARE, About.SHARE_TITLE))
+                add(WrapText(About.SHARE_NOTE).apply { isFocusable = false })
+                add(inline(share))
+                add(copied)
+            },
             Card().apply {
                 add(section(Art.DOWNLOAD, About.UPDATE_TITLE))
                 add(WrapText(About.UPDATE_NOTE).apply { isFocusable = false })
