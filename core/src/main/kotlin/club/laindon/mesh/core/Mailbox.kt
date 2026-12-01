@@ -1,5 +1,6 @@
 package club.laindon.mesh.core
 
+import club.laindon.mesh.Version
 import club.laindon.mesh.crypto.CryptoBox
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
@@ -41,6 +42,10 @@ class Mailbox(
     /** Called with the kind when mail to us, or somebody else's notice, has just arrived. */
     @Volatile
     var onReceived: (kind: String) -> Unit = {}
+
+    /** Called with the build when a peer turns out to be running a newer version than this one. */
+    @Volatile
+    var onNewerVersion: (build: Int) -> Unit = {}
 
     // ---- reading --------------------------------------------------------
 
@@ -220,6 +225,39 @@ class Mailbox(
      * mesh rather than starting blank. Same reason `noticesNow` ignores the owner's own deletions.
      */
     val boardSince: Long get() = if (prefs.isHub) 0L else prefs.joinedAt
+
+    // ---- versions on the mesh -------------------------------------------
+
+    /**
+     * A build newer than this one, heard from a peer, or zero when there is nothing to say.
+     *
+     * Nothing here touches the internet: every hello says what build its device is running, so a
+     * phone that has not seen GitHub for a month still finds out that it is behind the people it
+     * meets. What to do about it is then the owner's, and each app says how: the Update button
+     * where there is internet, a hub's web page or "Pass the app on" where there is not.
+     *
+     * Two guards, because the claim is unsigned and anybody can write anything in it. A build
+     * absurdly far ahead is a lie and is ignored, so that a single peer cannot leave a phone
+     * asking for ever for a version nobody will ever publish; and a claim is believed for
+     * [VERSION_MEMORY_MS] only, so a lie that got through ages out while a real one, which every
+     * meeting with an updated device repeats, does not.
+     */
+    val newerVersion: Int
+        get() {
+            val heard = prefs.seenVersion
+            if (heard <= Version.CODE) return 0
+            if (System.currentTimeMillis() - prefs.seenVersionAt > VERSION_MEMORY_MS) return 0
+            return heard
+        }
+
+    /** What a peer's hello said it is running. Zero from a node too old to say, which says nothing. */
+    fun noteVersion(build: Int) {
+        if (build <= Version.CODE || build > Version.CODE + VERSION_AHEAD_CAP) return
+        if (build <= newerVersion) return // already know of that one, or a better one
+        prefs.seenVersion = build
+        prefs.seenVersionAt = System.currentTimeMillis()
+        onNewerVersion(build)
+    }
 
     // ---- copies ---------------------------------------------------------
 
@@ -898,6 +936,16 @@ class Mailbox(
 
         /** How long a part delivery holds others back before they try again. */
         private val PROGRESS_LASTS_MS = TimeUnit.DAYS.toMillis(1)
+
+        /**
+         * How far ahead of this build a peer's claim is still believable. An unsigned field, so
+         * this is what stops one mischievous or misconfigured device telling a phone that build
+         * 9999 exists, which it could never then get past.
+         */
+        const val VERSION_AHEAD_CAP = 20
+
+        /** How long a newer build heard on the mesh is believed without being heard again. */
+        private val VERSION_MEMORY_MS = TimeUnit.DAYS.toMillis(30)
 
         private const val RELAY_EVERY_MS = 60_000L
 

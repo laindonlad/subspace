@@ -134,12 +134,19 @@ internal interface Screen {
 
 internal class AboutScreen(
     private val updater: Updater,
+    private val newerVersion: () -> Int,
     onBack: () -> Unit,
     private val onQuit: () -> Unit,
 ) : Screen {
 
     private val status = note(" ")
     private val update: Pill = Pill(About.UPDATE, filled = true, icon = Art.DOWNLOAD) { update() }
+
+    /** A build heard from a peer over the mesh, which needs no internet. Filled in by [top]. */
+    private val newer = WrapText(" ", Type.SMALL, Palette.PRIMARY).apply {
+        isFocusable = false
+        isVisible = false
+    }
 
     private val copied = note(" ")
     private val share = Pill(About.SHARE_COPY, filled = true, icon = Art.COPY) {
@@ -167,6 +174,7 @@ internal class AboutScreen(
                 add(WrapText(About.UPDATE_NOTE).apply { isFocusable = false })
                 add(inline(update))
                 add(status)
+                add(newer)
             },
         )
     )
@@ -178,7 +186,12 @@ internal class AboutScreen(
         add(parts, BorderLayout.CENTER)
     }
 
-    fun top() = parts.toTop()
+    fun top() {
+        val build = newerVersion()
+        newer.isVisible = build > 0
+        if (build > 0) newer.put(About.newerSeen(build) + " " + About.NEWER_PC)
+        parts.toTop()
+    }
 
     private fun update() {
         update.isEnabled = false

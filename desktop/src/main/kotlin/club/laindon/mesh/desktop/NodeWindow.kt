@@ -64,6 +64,9 @@ class NodeWindow(
     private val linked = label(" ", Type.SMALL, Palette.TEXT)
     private val scene = Scene(VStack())
     private val status = note(" ")
+
+    /** A newer build heard over the mesh. Nothing here asks the internet; a peer's hello said so. */
+    private val newer = note(" ").apply { foreground = Palette.PRIMARY; isVisible = false }
     private val toast = WrapText("", Type.SMALL)
     private val toastBar = JPanel(VStack())
     private val toastTimer = Timer(TOAST_MS) { toastBar.isVisible = false }.apply { isRepeats = false }
@@ -96,7 +99,7 @@ class NodeWindow(
         screen("Me", Art.PERSON, MeScreen(model))
         screen("Node", Art.HUB, NodeScreen(model, commands) { quit() })
         // Not in the bar along the bottom: reached from the logo.
-        val about = AboutScreen(Updater(arguments), { open(before) }, { quit() })
+        val about = AboutScreen(Updater(arguments), { model.newerVersion }, { open(before) }, { quit() })
         screens[ABOUT] = about
         deck.add(about.view, ABOUT)
 
@@ -141,6 +144,7 @@ class NodeWindow(
             border = pad(12, 16, 0, 16)
             add(scene)
             add(status)
+            add(newer)
         }
     }
 
@@ -172,6 +176,9 @@ class NodeWindow(
         val peers = model.connectedPeers
         linked.text = if (peers > 0) "$peers linked" else " "
         scene.show(running, model.isHub, peers)
+        val build = model.newerVersion
+        if ((build > 0) != newer.isVisible) newer.isVisible = build > 0
+        if (build > 0) newer.put(About.newerSeen(build) + " Double-click the logo for how to update.")
         screens[current]?.tick()
     }
 

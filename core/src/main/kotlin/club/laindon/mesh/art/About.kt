@@ -16,6 +16,23 @@ object About {
         "Looks on GitHub for a newer version, then downloads and installs it. This is the only thing " +
             "that needs the internet, and it happens only when you press the button. It downloads up to 30 MB."
 
+    /** The one line a device shows when a peer's hello said it was running a later build. */
+    fun newerSeen(build: Int): String =
+        "A device nearby is running build " + build + ". This one is build " + Version.CODE +
+            " (" + Version.NAME + ")."
+
+    const val NEWER_TITLE = "A newer version is going round"
+    private const val NEWER_WHY =
+        "Devices on different versions still exchange messages, but a newer one may do things this " +
+            "one cannot, so it is worth catching up when you can. "
+    const val NEWER_PHONE = NEWER_WHY +
+        "With internet, the button above does it. Without: open a hub's Wi-Fi noticeboard page and " +
+            "download the app there, or ask someone who has the newer one to send it to you with " +
+            "\"Pass the app on\"."
+    const val NEWER_PC = NEWER_WHY +
+        "With internet, the button above does it. Without, nothing reaches a PC over the mesh: the " +
+            "Windows download has to be copied across by hand, or run a phone as the hub instead."
+
     const val SHARE = "Share download link"
     const val SHARE_COPY = "Copy download link"
     const val SHARE_TITLE = "Share Subspace"

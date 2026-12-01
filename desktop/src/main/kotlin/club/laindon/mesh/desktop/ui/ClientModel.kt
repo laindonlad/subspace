@@ -54,6 +54,9 @@ internal class ClientModel(private val node: DesktopNode) {
             node.settings.displayName = value
         }
 
+    /** A newer build heard from a phone or another node, or zero. See `Mailbox.newerVersion`. */
+    val newerVersion: Int get() = mailbox.newerVersion
+
     fun contactCode(): String = mailbox.me.contactString(displayName.ifBlank { myShortCode })
 
     fun <T> watch(flow: Flow<T>, show: (T) -> Unit) {

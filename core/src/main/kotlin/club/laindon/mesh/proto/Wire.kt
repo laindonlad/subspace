@@ -205,7 +205,7 @@ object Wire {
     /** "I am mailbox X, here are my keys, and here is proof I hold the secret." */
     fun hello(
         mailbox: String, signPublic: ByteArray, boxPublic: ByteArray,
-        isHub: Boolean, nonce: ByteArray, sig: ByteArray, since: Long,
+        isHub: Boolean, nonce: ByteArray, sig: ByteArray, since: Long, app: Int,
     ): ByteArray = JSONObject().apply {
         put("t", T_HELLO)
         put("p", PROTOCOL)
@@ -217,6 +217,7 @@ object Wire {
         put("nonce", CryptoBox.b64(nonce))
         put("sig", CryptoBox.b64(sig))
         if (since > 0) put("since", since)
+        if (app > 0) put("app", app)
     }.toString().toByteArray()
 
     /**
@@ -228,6 +229,16 @@ object Wire {
      * cut-off: the whole board, exactly as before.
      */
     fun sinceFrom(json: JSONObject): Long = json.optLong("since", 0L).coerceAtLeast(0L)
+
+    /**
+     * The app build the peer says it is running, or zero from a node too old to say.
+     *
+     * Outside the signature, and like [sinceFrom] it does not need to be inside one, because it
+     * decides nothing: all it does is let a device tell its owner that a newer version is going
+     * round, so that nobody is left on an old one with no way of knowing. A lie about it costs
+     * the liar nothing and buys it nothing either; `Mailbox.noteVersion` is where it is capped.
+     */
+    fun appFrom(json: JSONObject): Int = json.optInt("app", 0).coerceAtLeast(0)
 
     fun helloBytes(mailbox: String, nonce: ByteArray): ByteArray =
         ("hello/1\n" + mailbox + "\n" + CryptoBox.b64(nonce)).toByteArray(Charsets.UTF_8)

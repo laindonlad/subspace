@@ -39,6 +39,8 @@ class ParityTest {
         override var rooms = ""
         override var copies = Mailbox.SHARES
         override var joinedAt = 0L
+        override var seenVersion = 0
+        override var seenVersionAt = 0L
     }
 
     private class Node(hub: Boolean) {

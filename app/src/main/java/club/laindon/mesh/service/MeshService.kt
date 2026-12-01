@@ -131,6 +131,10 @@ class MeshService : Service() {
         mailbox.onQueued = { combined.wake() }
         val alerter = Alerter(this, scope)
         mailbox.onReceived = { alerter.received(it) }
+        // A peer's hello says what build it is running, which is the only way a phone that never
+        // sees the internet learns that it is behind. The screens watch this.
+        mailbox.onNewerVersion = { MeshState.setNewer(it) }
+        MeshState.setNewer(mailbox.newerVersion)
 
         combined.start(Transport.advertiseName(hub, mailbox.me.shortCode, name), syncEngine)
         MeshState.setRunning(true)
@@ -188,6 +192,7 @@ class MeshService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) hotspot?.stop()
         mailbox.onQueued = {}
         mailbox.onReceived = {}
+        mailbox.onNewerVersion = {}
         transport?.stop()
         web?.stop()
         scope.cancel()

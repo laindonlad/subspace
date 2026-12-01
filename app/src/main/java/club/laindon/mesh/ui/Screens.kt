@@ -994,6 +994,7 @@ private fun carryLabel(days: Int): String = if (days <= 0) "Until it expires" el
 @Composable
 fun AboutScreen(vm: MeshViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
+    val newer by MeshState.newer.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.clearFocus() } // or the keyboard stays up over it
     BackHandler(onBack = onBack)
@@ -1076,6 +1077,17 @@ fun AboutScreen(vm: MeshViewModel, onBack: () -> Unit) {
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(top = 6.dp),
                             )
+                            // Learnt from a peer's hello, not from the internet: the ways of acting
+                            // on it that need no internet are the ones that matter here.
+                            if (newer > 0) {
+                                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                                Section(Art.DOWNLOAD, About.NEWER_TITLE)
+                                Text(
+                                    About.newerSeen(newer) + " " + About.NEWER_PHONE,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1100,6 +1112,7 @@ private fun StatusStrip(vm: MeshViewModel) {
     val running by MeshState.running.collectAsStateWithLifecycle()
     val status by MeshState.status.collectAsStateWithLifecycle()
     val peers by MeshState.peers.collectAsStateWithLifecycle()
+    val newer by MeshState.newer.collectAsStateWithLifecycle()
 
     Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
         Box(
@@ -1152,6 +1165,26 @@ private fun StatusStrip(vm: MeshViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp, top = 6.dp),
         )
+        // A build heard from somebody nearby. Quiet, and only here and on About: nobody grid down
+        // wants a dialog about software, but nor should they find out months later that they were
+        // the last one on an old version.
+        if (newer > 0) Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp)
+                .clip(MaterialTheme.shapes.medium)
+                .clickable { vm.about = true }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Glyph(Art.DOWNLOAD, size = 18.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                About.newerSeen(newer) + " Tap to update.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
     }
 }
 

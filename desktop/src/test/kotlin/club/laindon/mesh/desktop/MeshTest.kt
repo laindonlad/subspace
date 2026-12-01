@@ -1,5 +1,6 @@
 package club.laindon.mesh.desktop
 
+import club.laindon.mesh.Version
 import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.core.Routes
@@ -52,6 +53,8 @@ class MeshTest {
         override var rooms = ""
         override var copies = Mailbox.SHARES
         override var joinedAt = 0L
+        override var seenVersion = 0
+        override var seenVersionAt = 0L
     }
 
     private class Node(val label: String, hub: Boolean = false) {
@@ -83,7 +86,13 @@ class MeshTest {
     }
 
     /** Two nodes meet; frames are checked against the real limit and dropped if the link is down. */
-    private fun meet(a: Node, b: Node, oldB: Boolean = false, onFrame: (ByteArray) -> Unit = {}) = runBlocking {
+    private fun meet(
+        a: Node,
+        b: Node,
+        oldB: Boolean = false,
+        aheadB: Int = 0,
+        onFrame: (ByteArray) -> Unit = {},
+    ) = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val open = java.util.concurrent.atomic.AtomicBoolean(true)
         var tooBig = 0
@@ -98,8 +107,16 @@ class MeshTest {
             override fun send(peerId: String, frame: ByteArray) {
                 if (frame.size > Wire.MAX_FRAME_BYTES) { tooBig++; return }
                 onFrame(frame)
-                // To the first side, the second looks like a version that does not know filters.
-                val sent = if (oldB && mine == 1) String(frame).replace("\"v\":3", "\"v\":2").toByteArray() else frame
+                // To the first side, the second looks like a version that does not know filters,
+                // or one from a build that has not been published yet.
+                var text = String(frame)
+                if (mine == 1) {
+                    if (oldB) text = text.replace("\"v\":3", "\"v\":2")
+                    if (aheadB != 0) {
+                        text = text.replace("\"app\":" + Version.CODE, "\"app\":" + (Version.CODE + aheadB))
+                    }
+                }
+                val sent = if (text == String(frame)) frame else text.toByteArray()
                 runCatching { wires[mine].execute { up.await(); if (open.get()) ends[1 - mine]!!.onFrame("x", sent) } }
             }
             // Harsh on purpose: whatever is still on its way is lost, as with Nearby.
@@ -518,6 +535,46 @@ class MeshTest {
         val others = List(10) { Node("p$it") }
         others.forEach { meet(hub, it) }
         assertEquals(Mailbox.HUB_COPIES_PER_DAY, others.count { it.holds(m.id) })
+    }
+
+    // ---- versions on the mesh --------------------------------------------
+
+    @Test
+    fun `every hello says which build it is running`() = runBlocking<Unit> {
+        val ann = Node("ann")
+        var said = 0
+        meet(ann, Node("bob")) { f ->
+            val o = JSONObject(String(f))
+            if (o.getString("t") == Wire.T_HELLO) {
+                assertEquals(Version.CODE, Wire.appFrom(o))
+                said += 1
+            }
+        }
+        assertEquals(2, said)
+        // Both ends are this build, so neither has anything to tell its owner.
+        assertEquals(0, ann.mailbox.newerVersion)
+    }
+
+    @Test
+    fun `meeting a newer device is how a phone with no internet finds out`() = runBlocking<Unit> {
+        val ann = Node("ann")
+        meet(ann, Node("bob"), aheadB = 2)
+        assertEquals(Version.CODE + 2, ann.mailbox.newerVersion)
+        // An older one says nothing, and does not undo what a newer one said.
+        meet(ann, Node("old"), aheadB = -1)
+        assertEquals(Version.CODE + 2, ann.mailbox.newerVersion)
+    }
+
+    @Test
+    fun `a wild claim is ignored, and a believed one ages out`() {
+        val ann = Node("ann")
+        ann.mailbox.noteVersion(Version.CODE + Mailbox.VERSION_AHEAD_CAP + 1)
+        assertEquals(0, ann.mailbox.newerVersion, "nobody will ever publish that")
+        ann.mailbox.noteVersion(Version.CODE + 1)
+        assertEquals(Version.CODE + 1, ann.mailbox.newerVersion)
+        // Heard a month ago and never since: the device that said it was wrong, or has gone.
+        ann.settings.seenVersionAt = System.currentTimeMillis() - days(31)
+        assertEquals(0, ann.mailbox.newerVersion)
     }
 
     // ---- home hubs -------------------------------------------------------

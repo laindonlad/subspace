@@ -13,6 +13,7 @@ import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.data.Blocked
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.MeshRecord
+import club.laindon.mesh.service.MeshState
 import club.laindon.mesh.transport.NearbyTransport
 import club.laindon.mesh.update.Updates
 import club.laindon.mesh.util.MeshLog
@@ -36,6 +37,12 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
      * what the Bluetooth setting means, so the wording has to change with it.
      */
     val hasNearby: Boolean = NearbyTransport.isAvailable(app)
+
+    init {
+        // The service puts this up as peers arrive. Seeded here as well, because a build heard
+        // yesterday is remembered in the settings and the mesh may be stopped right now.
+        MeshState.setNewer(mailbox.newerVersion)
+    }
 
     val myShortCode: String = mailbox.me.shortCode
     val myMailboxId: String = mailbox.mailboxId

@@ -190,7 +190,8 @@ same script on both sides (there is no client and no server in a cluster):
    of the two keys, so the address proves its own keys with no directory and no club signature.
    A verified hello is itself a key announcement and becomes a contact. It also carries `since`,
    the oldest notice this device wants (`Mailbox.boardSince`); absent, as from an older node,
-   means no cut-off.
+   means no cut-off. And `app`, the build it is running, which is how a device that never sees
+   the internet finds out that it is behind.
 2. **have** — what we already hold, so nothing is sent twice: a `HeldFilter`, 2 bytes an id. A peer
    below `v` 3 gets ids instead, in pages of 800, all but the last marked `more`.
 3. **prog** — part delivery: how near home a copy of something both hold has got.
@@ -288,6 +289,13 @@ outbound record delivered and dropping any courier copy.
   a carrier cannot tell a block from a home hub. The hub drops that mail (`refused` table) and stubs
   it, which looks like holding it. It is never passed to another hub, or to a friend.
 - **`Wire.refuseBytes()` is frozen** too.
+- **A newer version is learnt from peers, never from the internet.** `app` in the hello says which
+  build each side is running; `Mailbox.noteVersion` keeps the highest heard and `newerVersion` is
+  what the screens show. Unsigned, like `since`, so it is capped at `VERSION_AHEAD_CAP` builds
+  ahead — nobody can point a phone at a version that will never exist — and believed for 30 days
+  only, so a lie ages out while a real one is heard again at the next meeting. It decides nothing
+  in the exchange, which is what the revision is for, and nothing installs itself: each app only
+  says how to catch up, which grid down means a hub's web page or "Pass the app on".
 - **`lastMet` is kept for hubs only, by phones only**, and forgotten after 30 days. A hub must not
   log who visits it.
 - **A receipt's `ref` lives inside its signed body**, not in the JSON. The column is derived on
@@ -363,7 +371,8 @@ not inline.
 - **`INTERNET` is needed to open a socket at all on Android**, not to reach the internet. Hub
   mode binds one for the noticeboard page; without the permission NanoHTTPD fails with
   "Permission denied". The manifest comment explains why it is there, and it should stay. The Update
-  button is the only thing that uses the internet, and only when pressed. Never check by itself.
+  button is the only thing that uses the internet, and only when pressed. Never check by itself:
+  what a peer's hello says about its build is how a device knows it is behind.
 - **Publishing**: raise `subspace.version` in `gradle.properties`, then `./gradlew updateDownloads`, which
   writes to `../subspace-downloads`, a clone of the **public** repository, then commit and push that one. This
   source is **private**: never push any of it, or its commit email, there. On

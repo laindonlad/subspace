@@ -25,6 +25,13 @@ object MeshState {
     private val _log = MutableStateFlow<List<String>>(emptyList())
     val log: StateFlow<List<String>> = _log
 
+    /**
+     * A newer app build heard from a peer, or zero. From `Mailbox.newerVersion`, which is a
+     * setting rather than a flow, so whatever learns of one puts it here for the screens.
+     */
+    private val _newer = MutableStateFlow(0)
+    val newer: StateFlow<Int> = _newer
+
     private val _hotspot = MutableStateFlow<Hotspot?>(null)
     val hotspot: StateFlow<Hotspot?> = _hotspot
 
@@ -44,6 +51,10 @@ object MeshState {
 
     fun setPeers(count: Int) {
         _peers.value = count
+    }
+
+    fun setNewer(build: Int) {
+        _newer.value = build
     }
 
     fun setHotspot(hotspot: Hotspot?) {

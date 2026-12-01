@@ -3,6 +3,7 @@ package club.laindon.mesh.desktop
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.core.Mailbox
+import club.laindon.mesh.Version
 import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.data.MeshRecord
 import kotlinx.coroutines.flow.first
@@ -121,6 +122,10 @@ class Commands(private val node: DesktopNode) {
             if (!node.settings.isHub) {
                 val days = mailbox.courierDays
                 line("Carrying", if (days <= 0) "until it expires" else days.toString() + " days")
+            }
+            // Heard from a peer's hello, so this works with no internet at all.
+            mailbox.newerVersion.takeIf { it > 0 }?.let {
+                line("Newer version", "build " + it + " seen on the mesh, this is build " + Version.CODE)
             }
             line("Data", node.files.directory.absolutePath)
             if (node.settings.isHub && node.settings.webPort > 0) {

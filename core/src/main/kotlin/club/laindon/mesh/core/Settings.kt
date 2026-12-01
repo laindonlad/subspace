@@ -48,4 +48,13 @@ interface Settings {
      * stamped; `Mailbox.announce` does that on first run.
      */
     var joinedAt: Long
+
+    /**
+     * The newest app build heard in a peer's hello, and when it was heard. Zero means none.
+     *
+     * Read [Mailbox.newerVersion] rather than this: these two are the raw note, and that applies
+     * the cap and the age-out that make an unsigned claim safe to show somebody.
+     */
+    var seenVersion: Int
+    var seenVersionAt: Long
 }

@@ -1,5 +1,6 @@
 package club.laindon.mesh.sync
 
+import club.laindon.mesh.Version
 import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.crypto.CryptoBox
 import club.laindon.mesh.crypto.Identity
@@ -24,7 +25,8 @@ import java.util.concurrent.ConcurrentHashMap
  *   1. hello  - "I am mailbox X, here are my keys, signed." Keys are self-proving: the mailbox ID
  *               is the hash of them, so a stranger's address can be checked without a directory.
  *               It also says the oldest notice this device wants, so joining the mesh does not
- *               mean a month of other people's board.
+ *               mean a month of other people's board, and which app build it is running, which is
+ *               how a device with no internet finds out that a newer one is going round.
  *   2. have   - what we already hold, as a filter, so nothing is sent twice. A peer too old for that
  *               gets the ids, in as many pages as it takes.
  *   3. prog   - part delivery: how near home a copy of something we both hold has got.
@@ -102,6 +104,7 @@ class SyncEngine(
                 nonce = session.nonce,
                 sig = me.sign(Wire.helloBytes(me.mailboxId, session.nonce)),
                 since = mailbox.boardSince,
+                app = Version.CODE,
             ),
         )
 
@@ -202,6 +205,15 @@ class SyncEngine(
         s.peerIsHub = json.optString("mode") == "hub"
         s.revision = json.optInt("v", 1)
         s.peerSince = Wire.sinceFrom(json)
+
+        // Which version the other device is running. Nothing in the exchange turns on it — that is
+        // what the revision is for — but an owner who never sees the internet should still be able
+        // to find out that they are behind, and a field test wants to know which handset to update.
+        val peerApp = Wire.appFrom(json)
+        mailbox.noteVersion(peerApp)
+        if (peerApp in 1 until Version.CODE) {
+            onEvent(s.peer.shortCode + " is on build " + peerApp + ", this is build " + Version.CODE)
+        }
 
         // A verified hello is itself a key announcement, so the next message to this person
         // can be sealed without ever scanning a QR code.
