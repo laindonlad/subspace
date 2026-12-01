@@ -408,6 +408,9 @@ not inline.
   `Swap` the app-image layout before making the exe what the button fetches (`Updates.ZIP`). A
   third file in `version.json` is safe because `Updates.check` looks up its own file by name, so
   nothing else sees it; every release now adds about 135 MB to the public repository's history.
+- **Every build of the exe is copied to `C:\Subspace`** (`subspace.install`, task `installExe`), where the user
+  runs and pins it. If it is running there the build only warns, so look for `NOT COPIED` and say so. Never
+  close the user's copy without asking.
 - **A build that fails with `25.0.4.1`** has been given an editor's Java 25 Kotlin daemon. Add
   `-Pkotlin.compiler.execution.strategy=in-process`.
 - **A phone's BLE address changes about every 15 minutes.** Never key anything lasting on it.

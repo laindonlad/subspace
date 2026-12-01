@@ -196,6 +196,49 @@ val nativeImage = tasks.register<Exec>("nativeImage") {
     )
 }
 
+// This PC's own copy, kept out of the build folder so that a taskbar pin outlives the next build.
+// Only these four are ever replaced. Keys and messages are elsewhere: see NodeFiles.
+val installExe = tasks.register("installExe") {
+    description = "Copies the exe to the folder in subspace.install. Runs after every build of it."
+    group = "distribution"
+    dependsOn(nativeImage)
+    val target = providers.gradleProperty("subspace.install").getOrElse("")
+    val from = nativeImageDirectory.map { it.dir("Subspace") }
+    onlyIf { target.isNotBlank() && System.getProperty("os.name").startsWith("Windows") }
+    doLast {
+        val to = File(target).apply { mkdirs() }
+        val source = from.get().asFile
+        // runtime first: Windows will not move it while it is running, though it will move the exe.
+        val parts = listOf("runtime", "app", "Subspace.exe", "Subspace-console.exe")
+        fun aside(part: String) = File(to, "$part.old")
+        val moved = ArrayList<String>()
+        fun putBack() = moved.forEach {
+            File(to, it).deleteRecursively()
+            aside(it).renameTo(File(to, it))
+        }
+        for (part in parts) {
+            aside(part).deleteRecursively()
+            if (!File(to, part).exists()) continue
+            if (!File(to, part).renameTo(aside(part))) {
+                putBack()
+                // Not a failure: it must not stop a release being published.
+                logger.warn("NOT COPIED to $to: Subspace is running from there. Close it, then run installExe.")
+                return@doLast
+            }
+            moved += part
+        }
+        try {
+            parts.forEach { File(source, it).copyRecursively(File(to, it), overwrite = true) }
+        } catch (e: Exception) {
+            putBack()
+            throw e
+        }
+        parts.forEach { aside(it).deleteRecursively() }
+        logger.lifecycle("Copied to $to")
+    }
+}
+nativeImage.configure { finalizedBy(installExe) }
+
 tasks.register<Zip>("nativeZip") {
     description = "The exe and its runtime, as one download."
     group = "distribution"
