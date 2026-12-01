@@ -141,8 +141,17 @@ class DesktopNode(dataDirectory: File) {
 
         if (hub && settings.webPort > 0) {
             runCatching {
-                web = HubWebServer(mailbox, settings.webPort).also { it.start() }
+                val app = BundledApp.download
+                web = HubWebServer(mailbox, settings.webPort, app).also { it.start() }
                 state.event("Noticeboard page on http://localhost:" + settings.webPort)
+                state.event(
+                    if (app != null) {
+                        "That page hands out the Android app too, version " + app.version +
+                            ", so a phone with nothing installed can get it here."
+                    } else {
+                        "This build carries no copy of the Android app, so the page cannot hand it out."
+                    }
+                )
             }.onFailure {
                 state.event("Noticeboard page could not start: " + it.message)
             }

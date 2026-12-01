@@ -40,7 +40,7 @@ internal class Updater(private val context: Context) {
         val uri = FileProvider.getUriForFile(context, context.packageName + ".updates", apk)
         context.startActivity(
             Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .setDataAndType(uri, Updates.APK_MIME)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }

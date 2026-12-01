@@ -19,6 +19,7 @@ import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.core.Prefs
 import club.laindon.mesh.hub.HubWebServer
 import club.laindon.mesh.hub.LocalHotspot
+import club.laindon.mesh.hub.OwnApk
 import club.laindon.mesh.sync.SyncEngine
 import club.laindon.mesh.transport.BleCallerTransport
 import club.laindon.mesh.transport.BleGattTransport
@@ -144,7 +145,10 @@ class MeshService : Service() {
 
         if (hub) {
             runCatching {
-                web = HubWebServer(mailbox).also { it.start() }
+                // The page hands out this very APK, so a phone that turns up with nothing
+                // installed can leave with the app and no internet is involved anywhere.
+                web = HubWebServer(mailbox, HubWebServer.PORT, OwnApk.forDownload(this))
+                    .also { it.start() }
                 MeshState.event("Noticeboard page on port " + HubWebServer.PORT)
             }.onFailure {
                 MeshLog.w(TAG, "web server failed to start", it)

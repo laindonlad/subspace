@@ -86,7 +86,8 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- Lets Android's installer read a downloaded update, and nothing else. -->
+        <!-- Lets Android's installer read a downloaded update, and the share list read the copy of
+             this app that the Pass-it-on button sends. Nothing else. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"

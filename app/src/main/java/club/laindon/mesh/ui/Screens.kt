@@ -689,8 +689,8 @@ fun MeScreen(
                 Column(Modifier.weight(1f)) {
                     Section(Art.HUB, "Hub mode")
                     Text(
-                        "For a phone left on a charger: keeps every mailbox in range and serves the Wi-Fi noticeboard. " +
-                            "Restart the mesh below after changing this.",
+                        "For a phone left on a charger: keeps every mailbox in range and serves the Wi-Fi noticeboard, " +
+                            "which also hands out the app itself. Restart the mesh below after changing this.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -990,6 +990,32 @@ fun AboutScreen(vm: MeshViewModel, onBack: () -> Unit) {
                             Section(part.icon, part.title)
                             Text(
                                 part.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                    }
+                }
+                item {
+                    Panel(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Column(Modifier.padding(16.dp)) {
+                            Section(Art.BLUETOOTH, About.PASS_ON_TITLE)
+                            Text(
+                                About.PASS_ON_NOTE,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
+                            Text(
+                                About.PASS_ON_HUB,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 6.dp),
+                            )
+                            Button(onClick = { vm.passOn() }, enabled = !vm.passingOn) {
+                                Labelled(Art.BLUETOOTH, About.PASS_ON)
+                            }
+                            if (vm.passOnStatus.isNotEmpty()) Text(
+                                vm.passOnStatus,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(top = 6.dp),
                             )

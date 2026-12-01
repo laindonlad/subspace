@@ -4,6 +4,7 @@ import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.proto.Wire
+import club.laindon.mesh.update.Updates
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.runBlocking
 import java.net.URLEncoder
@@ -15,18 +16,22 @@ import java.util.Locale
  * The hub's web page, for everyone the app cannot reach: iPhones, old handsets, and people
  * without a smartphone being helped by someone at the hub.
  *
- * It serves three things over the hub's own Wi-Fi, with no internet anywhere:
+ * It serves four things over the hub's own Wi-Fi, with no internet anywhere:
  *
  *  - the noticeboard, which is every `notice` record the hub currently holds, a room at a time;
  *  - a form to add to a room, signed by the hub itself since a browser has no keys;
  *  - a mailbox lookup, which answers only "how many messages are waiting", because the hub
- *    genuinely cannot read them. Collecting them needs the app and the private key.
+ *    genuinely cannot read them. Collecting them needs the app and the private key;
+ *  - the Android app itself, when this hub was given a copy to hand out ([app]). An Android phone
+ *    that arrives with nothing installed can leave with the app, which is the whole point of a
+ *    hub in a grid-down week: GitHub is not reachable and there is no app store either.
  *
  * Deliberately plain HTML with no scripts: it has to work on a 2014 browser.
  */
 class HubWebServer(
     private val mailbox: Mailbox,
     port: Int = PORT,
+    private val app: AppDownload? = null,
 ) : NanoHTTPD(port) {
 
     private val stamp = SimpleDateFormat("d MMM, HH:mm", Locale.UK)
@@ -41,6 +46,8 @@ class HubWebServer(
                 re = session.parameters["re"]?.firstOrNull(),
             )
             session.uri == "/m" -> lookup(session.parameters["code"]?.firstOrNull().orEmpty())
+            session.uri == "/app" -> appPage()
+            session.uri == "/" + AppDownload.FILE -> appFile()
             else -> newFixedLengthResponse(
                 Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found",
             )
@@ -84,6 +91,7 @@ class HubWebServer(
             <p class=sub>This hub is <strong>${esc(mailbox.me.shortCode)}</strong>. No internet is
             involved: this page comes from a phone in the building.</p>
             ${banner(message)}
+            ${getTheApp()}
             <h2>Rooms</h2>
             $rows
 
@@ -102,6 +110,62 @@ class HubWebServer(
             """.trimIndent()
         )
     }
+
+    /** On the front page, because somebody standing in the room with no app wants it first. */
+    private fun getTheApp(): String = app?.let {
+        "<h2>Haven't got the app?</h2>" +
+            "<p><a href=/app>Get it from this hub</a>" +
+            "<span class=when>Android only, " + megabytes(it.size) + ", no internet needed</span></p>"
+    } ?: ""
+
+    /**
+     * The app, and how to let Android install it. The instructions matter: a sideloaded APK is
+     * refused the first time by design, and the message Android shows does not say that trying
+     * again is what comes next.
+     */
+    private fun appPage(): Response {
+        val app = this.app ?: return html(
+            "<h1>Get the app</h1>" +
+                "<p>This hub has no copy of the app to hand out. Somebody who already has it can " +
+                "send it to you over Bluetooth instead - it is in the app's About screen, under " +
+                "\"Pass the app on\".</p>" +
+                "<p><a href=/>Back to the board</a></p>"
+        )
+        return html(
+            """
+            <p><a href=/>Back to the board</a></p>
+            <h1>Get the app</h1>
+            <p class=sub>Version ${esc(app.version)}, ${megabytes(app.size)}, straight from this
+            hub. Nothing here touches the internet.</p>
+            <p><a class=get href="/${AppDownload.FILE}">Download for Android</a></p>
+            <h2>Installing it</h2>
+            <ol>
+              <li>Open the download. Android will refuse it and say this source is not allowed.</li>
+              <li>Take the <strong>Settings</strong> option on that message, allow it, then open the
+                  download again.</li>
+              <li>Start Subspace and type a name. There is nothing to sign up for and no account.</li>
+            </ol>
+            <p class=note>An iPhone cannot run it. iPhones use this page instead, whenever they are
+            in range of a hub.</p>
+            """.trimIndent()
+        )
+    }
+
+    /** The bytes. Streamed, so a 16 MB app does not have to be held in memory to be handed over. */
+    private fun appFile(): Response {
+        val app = this.app ?: return newFixedLengthResponse(
+            Response.Status.NOT_FOUND, MIME_PLAINTEXT, "This hub has no copy of the app.",
+        )
+        return newFixedLengthResponse(
+            Response.Status.OK, Updates.APK_MIME, app.open(), app.size,
+        ).apply {
+            addHeader("Content-Disposition", "attachment; filename=\"" + AppDownload.FILE + "\"")
+        }
+    }
+
+    /** Rounded, and never to zero: it is there to set an expectation, not to be exact. */
+    private fun megabytes(bytes: Long): String =
+        ((bytes + 524_288) / 1_048_576).coerceAtLeast(1).toString() + " MB"
 
     private fun noticeCount(n: Int) = if (n == 1) "1 notice" else "$n notices"
 
@@ -223,6 +287,9 @@ class HubWebServer(
             button { margin-top: .5rem; padding: .55rem 1.1rem; border-radius: 6px; border: 0;
                      background: #2f7d58; color: #fff; font: inherit; }
             a { color: #7fe0b0; }
+            a.get { display: inline-block; margin: .25rem 0 .5rem; padding: .6rem 1.2rem;
+                    border-radius: 6px; background: #2f7d58; color: #fff; text-decoration: none; }
+            ol { padding-left: 1.3rem; } ol li { margin: .4rem 0; }
           </style>
         </head>
         <body>

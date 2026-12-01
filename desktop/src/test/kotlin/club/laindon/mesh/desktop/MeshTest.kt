@@ -9,12 +9,14 @@ import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.crypto.SecretStore
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.MeshRecord
+import club.laindon.mesh.hub.AppDownload
 import club.laindon.mesh.hub.HubWebServer
 import club.laindon.mesh.desktop.store.SqliteStore
 import club.laindon.mesh.proto.HeldFilter
 import club.laindon.mesh.proto.Wire
 import club.laindon.mesh.sync.SyncEngine
 import club.laindon.mesh.transport.Transport
+import club.laindon.mesh.update.Updates
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +30,7 @@ import java.nio.file.Files
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -901,6 +904,55 @@ class MeshTest {
             val re = Regex("name=re value=([0-9a-f]{32})").find(form)!!.groupValues[1]
             assertTrue("<li class=l1>" in post("room=Caf%C3%A9+%26+%22tea%22&re=$re&name=Al&text=coming"))
             assertFalse("name=re" in get("$link&re=\"><script>".replace("\"", "%22").replace("<", "%3C").replace(">", "%3E")))
+        } finally {
+            web.stop()
+        }
+    }
+
+    @Test
+    fun `the hub hands out the app, exactly, when it carries one`() = runBlocking<Unit> {
+        val hub = Node("hub", hub = true)
+        val port = java.net.ServerSocket(0).use { it.localPort }
+        // Not a real APK: nothing here parses it, and the point is that every byte comes back.
+        val bytes = ByteArray(9000) { (it * 31).toByte() }
+        val web = HubWebServer(
+            hub.mailbox, port, AppDownload("9.9-test", bytes.size.toLong()) { bytes.inputStream() },
+        )
+        web.start()
+        try {
+            fun get(path: String) = java.net.URI("http://localhost:$port$path").toURL().readText()
+            // Offered on the front page, where someone standing in the room will see it.
+            assertTrue("/app" in get("/"))
+            val page = get("/app")
+            assertTrue("9.9-test" in page)
+            assertTrue(AppDownload.FILE in page)
+
+            val connection = java.net.URI("http://localhost:$port/" + AppDownload.FILE).toURL()
+                .openConnection() as java.net.HttpURLConnection
+            assertTrue(connection.contentType.startsWith(Updates.APK_MIME))
+            // Named, or a browser saves the app as "subspace-android.apk.htm" and Android
+            // refuses to install it.
+            assertTrue(AppDownload.FILE in connection.getHeaderField("Content-Disposition"))
+            assertEquals(bytes.size.toLong(), connection.contentLengthLong)
+            assertContentEquals(bytes, connection.inputStream.use { it.readBytes() })
+        } finally {
+            web.stop()
+        }
+    }
+
+    @Test
+    fun `a hub carrying no app says so rather than offering one`() = runBlocking<Unit> {
+        val hub = Node("hub", hub = true)
+        val port = java.net.ServerSocket(0).use { it.localPort }
+        val web = HubWebServer(hub.mailbox, port)
+        web.start()
+        try {
+            fun get(path: String) = java.net.URI("http://localhost:$port$path").toURL().readText()
+            assertFalse("/app" in get("/"))
+            assertTrue("no copy of the app" in get("/app"))
+            val connection = java.net.URI("http://localhost:$port/" + AppDownload.FILE).toURL()
+                .openConnection() as java.net.HttpURLConnection
+            assertEquals(404, connection.responseCode)
         } finally {
             web.stop()
         }

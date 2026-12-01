@@ -14,7 +14,7 @@ hand to residents — see [What is not done yet](#what-is-not-done-yet).
 | For | File | What you need |
 | --- | --- | --- |
 | **Android phone** | [**subspace-android.apk**](https://github.com/laindonlad/subspace-downloads/raw/main/subspace-android.apk) | Android 7 or newer. Google Play services for phone-to-phone over Nearby; without it (an Amazon Fire tablet) Bluetooth LE only — see [First run](#first-run-on-a-test-phone) |
-| **Windows PC** | [**subspace-windows.zip**](https://github.com/laindonlad/subspace-downloads/raw/main/subspace-windows.zip) | 64-bit Windows 10 version 2004 or newer, and Java 17 or newer |
+| **Windows PC** | [**subspace-windows.zip**](https://github.com/laindonlad/subspace-downloads/raw/main/subspace-windows.zip) | 64-bit Windows 10 version 2004 or newer, and Java 17 or newer. Carries the Android app inside it, for handing out when there is no internet |
 
 - **Phone:** open the APK on the phone and allow the install when Android asks. Then follow
   [First run on a test phone](#first-run-on-a-test-phone).
@@ -72,6 +72,14 @@ here. Always build on the same PC, for the signing reason above:
 - **A web page in hub mode.** The hub serves a plain HTML noticeboard over its own Wi-Fi, for
   iPhones and for anyone without the app. It also answers "is there post waiting for LDN-XXXX?",
   which is all it honestly can answer, since it cannot decrypt anything.
+- **Getting the app without the internet.** The thing the app is for is the week when nobody can
+  reach GitHub or an app store, so it hands itself out two ways. A hub's web page carries the
+  installer: anyone on its Wi-Fi opens the page and downloads it, which is the quick way when
+  several people need it at once. A PC hub carries a copy inside its own download, and a phone hub
+  hands out the APK it is itself running. And on any phone, **About → Pass the app on** sends the
+  app to someone beside you over Bluetooth, through Android's own file transfer: nothing is needed
+  on their phone, not even Google Play services. Either way they have to let Android install an
+  app from outside the Play Store, which it asks about the first time.
 
 ## Build it
 
@@ -112,6 +120,12 @@ needs no Android SDK — only a JDK 17 or 21 — so it builds on its own:
 # or straight from Gradle, which is easier while you are changing things
 ./gradlew :desktop:run
 ```
+
+A node built that way carries no Android app to hand out, because nothing has built one. It says so
+at startup and `status` shows `App download  none in this build`; run `./gradlew assembleDebug`
+first, or `./gradlew updateDownloads`, which builds the APK before packing it. The node is
+deliberately not made to depend on `:app`, so that `:core` and `:desktop` keep building with no
+Android SDK anywhere.
 
 The window is a client as well as a hub: the phone's Inbox, Write, Board and Me screens, plus a
 **Node** screen with the phones in range, the activity log and the console's commands.
@@ -201,7 +215,9 @@ a day with each message.
 1. **Nothing to pair.** Open the app once on each phone. **Me tab → Answer a PC hub** is on unless
    someone has switched it off; without it the phone does not broadcast and the PC cannot find it.
 2. On the PC, run the node. `hub = true` is the default, so it takes everything from every peer
-   and serves the noticeboard on <http://localhost:8080>.
+   and serves the noticeboard on <http://localhost:8080>, with the Android app itself on
+   <http://localhost:8080/app> for anyone who has not got it yet. `status` shows both addresses.
+   Use the PC's own address rather than `localhost` when telling people where to go.
 3. Check the **Node** screen (or type `bluetooth`). Every phone heard nearby is listed with its
    signal and what happened when it was last called. `linked`, `finished` or `the phone hung up`
    are all right.
@@ -268,13 +284,14 @@ than two implementations that have to be kept in agreement.
   data/        The record and contact models, and the store interfaces behind them.
   core/        Mailbox — compose, ingest, receipts, expiry, courier cap. No radios here.
   sync/        The sync exchange, driven off whatever transport is connected.
-  hub/         The noticeboard web page. Both platforms serve the same one.
+  hub/         The noticeboard web page, and the Android app download on it. Both platforms
+               serve the same page.
 
 :app       Android
   transport/   Nearby Connections (P2P_CLUSTER), and BLE and RFCOMM so a PC can reach us.
   data/        Room: the append-only records table and known contacts.
   service/     Foreground service, boot restart, and the state the UI watches.
-  hub/         The local-only Wi-Fi hotspot.
+  hub/         The local-only Wi-Fi hotspot, and this phone's own APK for handing on.
   ui/          Compose screens: inbox, write, board, me.
 
 :desktop   Windows
@@ -357,6 +374,15 @@ lets two phones that have never met exchange mail at all.
   Once a key arrives the signature is checkable, but the stored record is not re-verified.
 - **No assisted mailboxes.** The web page can show that post is waiting, but staff cannot read or
   print it for someone without a smartphone.
+- **Passing the app on over Bluetooth has not been tried on real phones.** It hands the APK to
+  Android's own share list, which is where Bluetooth file transfer and Quick Share live, so there
+  is no transfer code here to go wrong — but some makers' Bluetooth share refuses to *receive* an
+  `.apk`, and that can only be found out by trying it on the test handsets. The hub's web page
+  does not have the problem and is quicker anyway.
+- **A hub hands out whatever version it was built with.** A PC hub's copy is replaced when the
+  node updates itself, since both live in the same jar, and a phone hub hands out its own running
+  install, so neither goes stale on its own. But a hub that has not been updated for months is
+  handing out a months-old app, and the page names the version so people can see which.
 - **Anyone can call their phone a hub**, which is why home hubs have to be confirmed by hand.
 - **Blocking is by address.** Someone who reinstalls the app has a new one.
 - **Tests stop short of the radios.** `./gradlew :desktop:test` covers the mailbox, exchange and

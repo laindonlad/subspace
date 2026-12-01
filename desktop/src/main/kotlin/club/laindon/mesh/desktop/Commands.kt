@@ -119,6 +119,11 @@ class Commands(private val node: DesktopNode) {
             line("Data", node.files.directory.absolutePath)
             if (node.settings.isHub && node.settings.webPort > 0) {
                 line("Noticeboard", "http://localhost:" + node.settings.webPort)
+                line(
+                    "App download",
+                    if (BundledApp.download != null) "http://localhost:" + node.settings.webPort + "/app"
+                    else "none in this build",
+                )
             }
             append('\n').append(node.state.status.value)
         }

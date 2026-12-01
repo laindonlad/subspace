@@ -26,6 +26,10 @@ object Updates {
 
     const val APK = "subspace-android.apk"
     const val ZIP = "subspace-windows.zip"
+
+    /** What Android wants an APK called, whether it is being installed, served or sent on. */
+    const val APK_MIME = "application/vnd.android.package-archive"
+
     const val BASE = "https://raw.githubusercontent.com/laindonlad/subspace-downloads/main/"
 
     /** For people rather than the app: the same link as in the downloads README. */

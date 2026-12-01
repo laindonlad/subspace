@@ -120,6 +120,37 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val sender = AppSender(app)
+
+    var passingOn by mutableStateOf(false)
+        private set
+
+    var passOnStatus by mutableStateOf("")
+        private set
+
+    /**
+     * Hand the app itself to whoever is standing next to you. The copy takes a moment, so say so
+     * before Android's share list comes up over the top of it.
+     */
+    fun passOn() {
+        if (passingOn) return
+        passingOn = true
+        passOnStatus = "Getting the app ready..."
+        viewModelScope.launch {
+            try {
+                val apk = withContext(Dispatchers.IO) { sender.prepare() }
+                passOnStatus = "Ready: " + apk.length() / 1_048_576 + " MB. Choose Bluetooth, or " +
+                    "Quick Share if both phones have it."
+                sender.send(apk)
+            } catch (e: Exception) {
+                MeshLog.w("MeshViewModel", "passing the app on failed", e)
+                passOnStatus = e.message ?: "The app could not be sent."
+            } finally {
+                passingOn = false
+            }
+        }
+    }
+
     fun contactCode(): String = mailbox.me.contactString(displayName.ifBlank { myShortCode })
 
     fun send(to: Contact, text: String) = viewModelScope.launch {

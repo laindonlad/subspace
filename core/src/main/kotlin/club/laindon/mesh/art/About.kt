@@ -26,6 +26,16 @@ object About {
         "Subspace: short messages between people nearby, with no internet or mobile signal. " +
             "Download the Android app: " + Updates.APK_LINK
 
+    const val PASS_ON = "Send the app"
+    const val PASS_ON_TITLE = "Pass the app on"
+    const val PASS_ON_NOTE =
+        "Sends the app itself to a phone next to you, over Bluetooth or anything else on this phone " +
+            "that carries a file. No internet, no link to follow, and nothing needed on their phone. " +
+            "They will have to let Android install it, which it asks about the first time."
+    const val PASS_ON_HUB =
+        "A hub hands the app out as well: anyone on its Wi-Fi can open the noticeboard page and " +
+            "download it there, which is quicker than Bluetooth when several people need it."
+
     val PARTS = listOf(
         Part(
             Art.PEOPLE, "What it is for",

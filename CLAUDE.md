@@ -80,7 +80,8 @@ instead of two that have to be kept in agreement.
   crypto/      CryptoBox (primitives) + Identity + SecretStore interface
   transport/   Transport interface; StreamTransport, StreamFraming, QueueInputStream,
                TcpTransport, MultiTransport, PeerCooldown
-  hub/         HubWebServer (noticeboard page) — both platforms serve the same one
+  hub/         HubWebServer (noticeboard page) — both platforms serve the same one — and
+               AppDownload, the copy of the Android app a hub hands out on it
   update/      Updates: the About screen's Update button. Reads version.json in the public downloads repo
   util/        MeshLog (each platform installs a sink)
   art/         Art: icons, logo, the scene and its colours, as path data. Nothing in it draws.
@@ -93,7 +94,7 @@ instead of two that have to be kept in agreement.
   transport/   NearbyTransport + BleGattTransport + BleCallerTransport (only where there is no
                Play services, and the one place a phone dials) + BluetoothSppTransport
   core/        Prefs (implements Settings)
-  hub/         LocalHotspot
+  hub/         LocalHotspot + OwnApk (this phone's own APK, for the hub page and for passing on)
   AndroidMesh  the factory that hands :core Room, SharedPreferences and logcat
 
 :desktop     Windows
@@ -103,6 +104,7 @@ instead of two that have to be kept in agreement.
   ui/          Widgets, ClientModel (the MeshViewModel equivalent) and Screens (the phone's four
                plus Node). Keep the wording in step with the phone's Screens.kt
   DesktopNode  the MeshService equivalent; Commands, NodeWindow, Console, NodeState
+  BundledApp   the Android APK carried inside desktop.jar, for the hub page to hand out
 ```
 
 **`Mailbox` knows nothing about radios, and `Transport` knows nothing about records.** Everything
@@ -148,6 +150,35 @@ what calls `wake`; it is a bare callback, and the mailbox still knows nothing ab
 
 `MultiTransport` runs Nearby, BLE and RFCOMM under one `SyncEngine`, prefixing peer ids with the
 index of the transport they arrived on.
+
+### Handing out the app, with no internet
+
+The Update button needs GitHub, which is the one thing nobody has in the week the app is for. So
+the app hands itself out two ways, neither of which touches the internet:
+
+- **The hub web page** serves it at `/app`, with `/subspace-android.apk` for the bytes. `:core`'s
+  `AppDownload` is the seam: version, exact length and a `() -> InputStream`. A phone hub supplies
+  `OwnApk.forDownload`, which is the install it is itself running; a PC hub supplies
+  `BundledApp.download`, the APK carried **inside desktop.jar** by the `bundleApp` task.
+  `AppDownload.size` must equal what `open()` yields — it is promised to the browser as the
+  content length, and a wrong one truncates the download into an APK Android refuses.
+- **About → Pass the app on** (`AppSender`) copies `applicationInfo.sourceDir` into
+  `cacheDir/share` and hands it to `ACTION_SEND`. Android's own share list does the transfer, so
+  Bluetooth file transfer and Quick Share both appear and there is no transfer code here. The
+  receiving phone needs no app, no pairing beyond accepting the file and no Play services.
+  `OwnApk` returns null for a split install, because handing on one APK of several makes a broken
+  install rather than an error.
+
+**The APK is inside desktop.jar, not beside it.** The jar is the one file both Windows layouts have
+(the zip's `lib/`, the exe's `app/`), so nothing has to guess a path the way `Updater.home()` does,
+and `Swap` replaces `lib` wholesale, so a PC that updates itself hands out the matching app
+afterwards with nothing further to do.
+
+**`:desktop` must not depend on `:app`.** `bundleApp` copies the APK if one happens to have been
+built and `mustRunAfter(":app:assembleDebug")` orders the two when something has asked for both,
+which `updateDownloads` does. A `dependsOn` would make `:core` and `:desktop` need the Android SDK
+and take away the fastest check that a change to the shared mesh compiles. A build with no APK
+carries none, says so at startup and in `status`, and the page offers Bluetooth instead.
 
 ### How a message travels
 
@@ -317,6 +348,9 @@ not inline.
   writes to `../subspace-downloads`, a clone of the **public** repository, then commit and push that one. This
   source is **private**: never push any of it, or its commit email, there. On
   the PC `Swap.java` replaces `lib` after the app closes; it must need nothing but the JDK.
+  The Windows zip is **about 44 MB**, not 27, because it carries the APK; that is the price of a PC
+  hub being able to hand the app out grid down, and it is paid on a download people make while
+  there is still internet.
 - **A PC hub needs no pairing, but the phone's "Answer a PC hub" switch must be on** (the default).
   On the paired fallback, `service not found (10108)` means paired but not listening.
 - **The exe cannot update itself yet.** `./gradlew :desktop:nativeZip` wraps the node as
@@ -326,7 +360,8 @@ not inline.
   `bin` and restarts through `javaw.exe`. An app image has `app/` and `runtime/` and neither of
   those files, so publishing it as-is would leave every PC saying "not started from the Windows
   download". Teach `Updater` and `Swap` the second layout before switching what is published. The
-  download also goes from 27 MB to 61 MB, which matters when it arrives over somebody's hotspot.
+  download also goes from 44 MB to about 77 MB, which matters when it arrives over somebody's
+  hotspot.
 - **A phone's BLE address changes about every 15 minutes.** Never key anything lasting on it.
 - **The BLE helper is an unsigned exe**, so Smart App Control or antivirus may block it.
 - **`WinBluetooth` is x64 Windows only.** `SOCKET` is declared as a Kotlin `Long`, the struct

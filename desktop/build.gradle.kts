@@ -78,8 +78,32 @@ val compileBleHelper by tasks.registering(Exec::class) {
     )
 }
 
+// The Android app, carried inside desktop.jar so that a hub can hand it out over its own Wi-Fi.
+// Grid down there is no GitHub to download it from and no app store either, and a PC in a cupboard
+// is the one machine in the room that is certainly still switched on.
+//
+// Inside the jar rather than beside it, for two reasons: the jar is the one file both Windows
+// layouts have (the zip's lib/ and the exe's app/), so nothing has to guess at a path the way
+// Updater.home() does; and the Update button swaps lib wholesale, so a PC that updates itself is
+// handing out the matching app afterwards with nothing further to do.
+//
+// No dependency on :app, deliberately. :core and :desktop have to keep building with no Android SDK
+// in sight - that is the fast way to find out whether a change to the shared mesh compiles.
+// mustRunAfter only orders the two when something has asked for both, which updateDownloads does.
+// A build with no APK lying about simply carries none, and the node and the web page say so.
+val bundleApp by tasks.registering(Copy::class) {
+    description = "Carries the Android app, when one has been built, for a hub to hand out."
+    from(rootProject.layout.projectDirectory.file("app/build/outputs/apk/debug/app-debug.apk")) {
+        // Has to match Updates.APK: that is the name BundledApp looks for and the page serves it as.
+        rename { "subspace-android.apk" }
+    }
+    into(layout.buildDirectory.dir("bundled-app"))
+    mustRunAfter(":app:assembleDebug")
+}
+
 sourceSets.main {
     resources.srcDir(compileBleHelper)
+    resources.srcDir(bundleApp)
 }
 
 // A Windows release has to open on a PC with no Java on it: nobody taking a hub home should have to
