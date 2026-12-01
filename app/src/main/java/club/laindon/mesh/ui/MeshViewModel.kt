@@ -32,10 +32,10 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * False where there is no Google Play services and so no Nearby: an Amazon Fire tablet, a
-     * de-Googled ROM. Such a device can only be called by a PC hub, which changes what the
-     * Bluetooth setting means, so the wording has to change with it.
+     * de-Googled ROM. Such a device reaches other phones over Bluetooth LE alone, which changes
+     * what the Bluetooth setting means, so the wording has to change with it.
      */
-    val canFindPhones: Boolean = NearbyTransport.isAvailable(app)
+    val hasNearby: Boolean = NearbyTransport.isAvailable(app)
 
     val myShortCode: String = mailbox.me.shortCode
     val myMailboxId: String = mailbox.mailboxId

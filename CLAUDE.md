@@ -90,7 +90,8 @@ instead of two that have to be kept in agreement.
   ui/          Compose screens, watching MeshState and MeshViewModel
   service/     MeshService (foreground, type connectedDevice) + MeshState + Alerter (buzz and pip)
   data/        Room: MeshDb and the DAOs implementing the :core store interfaces
-  transport/   NearbyTransport + BleGattTransport + BluetoothSppTransport
+  transport/   NearbyTransport + BleGattTransport + BleCallerTransport (only where there is no
+               Play services, and the one place a phone dials) + BluetoothSppTransport
   core/        Prefs (implements Settings)
   hub/         LocalHotspot
   AndroidMesh  the factory that hands :core Room, SharedPreferences and logcat
@@ -268,6 +269,7 @@ outbound record delivered and dropping any courier copy.
   icons are hand copies of the logo. An avatar's colour and initials prove nothing; only its tick does,
   shown for a trusted contact and, on mail received, a verified signature. Lit links are real linked peers.
 - **The three BLE UUIDs appear in two files** — `BleGattTransport.kt` and `SubspaceBle.cs`.
+  `BleCallerTransport` and `WindowsBleTransport` both read them from there; keep it that way.
 - **Changing a Room entity needs a migration.** `fallbackToDestructiveMigration` would wipe mail.
 - **The Subspace RFCOMM service UUID appears in two files** — `BluetoothSppTransport` and
   `WindowsBluetoothTransport`. Change one only and the two platforms never see each other.
@@ -290,13 +292,16 @@ not inline.
 - **Nearby needs different permissions on every Android generation**, and silently does nothing
   if any are missing: Bluetooth scan/advertise/connect from API 31, `NEARBY_WIFI_DEVICES` and
   notifications from 33, plain location up to 32 only. See `MainActivity.requiredPermissions()`.
-- **Google Play services is required for phone-to-phone.** Amazon Fire tablets, Huawei phones
-  without it and de-Googled ROMs get `Nearby Connections API is not available`, so
-  `NearbyTransport.isAvailable` leaves that transport out altogether rather than retrying for ever,
-  `MeshService` says what is left, and the location and scan permissions are not asked for. Such a
-  device still advertises over BLE, so a **PC hub can collect it**; it cannot reach another phone,
-  because Nearby is the only transport that calls. A BLE central role on the phone is the fix, and
-  is what iOS and ESP32 nodes will need too.
+- **No Google Play services means no Nearby, so the device calls instead.** Amazon Fire tablets,
+  Huawei phones without it and de-Googled ROMs get `Nearby Connections API is not available`, so
+  `NearbyTransport.isAvailable` leaves that transport out rather than retrying for ever and
+  `MeshService` adds `BleCallerTransport`, which takes the PC's role: scan for the Subspace service
+  and call what it hears. Only `SERVICE_MISSING`, `SERVICE_INVALID` and `SERVICE_DISABLED` count as
+  a no, because an old or mid-update Play services may still serve Nearby. **A phone that has
+  Nearby never calls over BLE**, so the asymmetry holds everywhere else. Two consequences: a caller
+  reaches only devices that advertise, so a phone with "Answer a PC hub" off is invisible to it; and
+  two callers in range can link twice at once, costing a repeated exchange and a copy or two of
+  `shares`, since neither knows who the other is before the hello.
 - **Brands kill background services.** Samsung and Xiaomi need their own battery screens, not
   just Android's. dontkillmyapp.com has the per-brand steps. `MainActivity` and `BootReceiver`
   start the service unless the user has pressed Stop (`serviceEnabled`, on by default).

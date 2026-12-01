@@ -20,6 +20,7 @@ import club.laindon.mesh.core.Prefs
 import club.laindon.mesh.hub.HubWebServer
 import club.laindon.mesh.hub.LocalHotspot
 import club.laindon.mesh.sync.SyncEngine
+import club.laindon.mesh.transport.BleCallerTransport
 import club.laindon.mesh.transport.BleGattTransport
 import club.laindon.mesh.transport.BluetoothSppTransport
 import club.laindon.mesh.transport.MultiTransport
@@ -103,8 +104,9 @@ class MeshService : Service() {
         // sync engine drives all three: MultiTransport keeps the peer ids apart.
         //
         // On a device with no Google Play services — an Amazon Fire tablet, a de-Googled ROM —
-        // Nearby is absent, so it is left out rather than failing for ever. What is left answers
-        // but never calls, so such a device can be collected by a PC hub and nothing else.
+        // Nearby is absent, so it is left out rather than failing for ever, and BleCallerTransport
+        // takes the PC's role instead: everything else here answers but never calls, so without a
+        // caller such a device could be collected by a PC hub and reach nothing else.
         val nearby = NearbyTransport.isAvailable(this)
         val radios = buildList<Transport> {
             if (nearby) add(NearbyTransport(this@MeshService))
@@ -112,6 +114,7 @@ class MeshService : Service() {
                 add(BleGattTransport(this@MeshService))
                 add(BluetoothSppTransport(this@MeshService))
             }
+            if (!nearby) add(BleCallerTransport(this@MeshService))
         }
         val combined = if (radios.size == 1) radios.first() else MultiTransport(radios)
 
@@ -160,15 +163,15 @@ class MeshService : Service() {
 
     /**
      * What to tell someone on a device with no Google Play services. Nothing can make Nearby
-     * appear there, so say plainly what is left: the Bluetooth transports answer a PC hub but
-     * never call anyone, so another phone cannot be met at all.
+     * appear there, so say what it does instead, and what it can and cannot reach: calling over
+     * Bluetooth LE only finds a device that advertises, which is what the Bluetooth setting does.
      */
     private fun noPlayServices(bluetoothLink: Boolean): String = if (bluetoothLink) {
-        "No Google Play services on this device, so it cannot find other phones. A PC hub can " +
-            "still collect its mail over Bluetooth."
+        "No Google Play services, so this device calls over Bluetooth LE instead of Nearby. It " +
+            "reaches PC hubs and phones that have \"Answer a PC hub\" on."
     } else {
-        "No Google Play services on this device, so it cannot find other phones. Turn on " +
-            "\"Answer a PC hub\" in Settings to let a PC collect its mail."
+        "No Google Play services, so this device calls over Bluetooth LE instead of Nearby. Turn " +
+            "on \"Answer a PC hub\" in Settings so that a PC hub can reach it too."
     }
 
     /** Local-only hotspot arrived in Android 8. Older hubs still work, just without the web page. */

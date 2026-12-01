@@ -39,7 +39,6 @@ import club.laindon.mesh.art.Art
 import club.laindon.mesh.core.Prefs
 import club.laindon.mesh.service.MeshService
 import club.laindon.mesh.service.MeshState
-import club.laindon.mesh.transport.NearbyTransport
 import club.laindon.mesh.util.MeshLog
 import com.journeyapps.barcodescanner.ScanContract
 
@@ -102,16 +101,15 @@ class MainActivity : ComponentActivity() {
      * because scanning used to imply it. The app never asks where the phone is.
      */
     private fun requiredPermissions(): List<String> = buildList {
-        // Location and scanning belong to Nearby alone. Where there is no Google Play services
-        // there is no Nearby, and this device only ever answers a PC hub, so do not ask: it
-        // would be asking for something the app could not use.
-        val nearby = NearbyTransport.isAvailable(this@MainActivity)
-        if (nearby && Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+        // Location is asked for on every old Android, whether Nearby is there or not: without
+        // Play services the app scans for itself (BleCallerTransport), and before Android 12 a
+        // BLE scan counts as finding out where the phone is and reports nothing without it.
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
             add(Manifest.permission.ACCESS_FINE_LOCATION)
             add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (nearby) add(Manifest.permission.BLUETOOTH_SCAN)
+            add(Manifest.permission.BLUETOOTH_SCAN)
             add(Manifest.permission.BLUETOOTH_ADVERTISE)
             add(Manifest.permission.BLUETOOTH_CONNECT)
         }
