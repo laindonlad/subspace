@@ -88,8 +88,10 @@ class HubWebServer(
         return html(
             """
             <h1>Subspace noticeboard</h1>
+            <!-- "hub/PC", not "a phone": the same page is served by a phone hub and a PC node,
+                 and :core cannot tell which it is running on. -->
             <p class=sub>This hub is <strong>${esc(mailbox.me.shortCode)}</strong>. No internet is
-            involved: this page comes from a phone in the building.</p>
+            involved: this page comes from a hub/PC in the building.</p>
             ${banner(message)}
             ${getTheApp()}
             <h2>Rooms</h2>
