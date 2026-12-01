@@ -394,6 +394,9 @@ not inline.
 - **Only one signing key may ever publish.** An APK signed with another key will not install over the
   last, and uninstalling deletes the identity. It happened at 0.4 and again at 0.9, from building on two
   PCs. `updateDownloads` checks the APK against `subspace.signer`; never change that value to get past it.
+  Windows has no such check: the zip and the exe both keep keys in `%LOCALAPPDATA%\Subspace`, outside the
+  program folder. `IdentityTest` fixes that path, the key names and a 0.2 identity, and `updateDownloads`
+  runs it. Never move or rename any of them without carrying the old keys across.
 - **The exe cannot update itself.** `./gradlew :desktop:nativeZip` wraps the node as `Subspace.exe`
   with a jlink runtime inside, so a PC needs no Java at all, and `updateDownloads` publishes it
   **beside** the zip as `subspace-windows-exe.zip`, about 75 MB against the zip's 44. It is beside

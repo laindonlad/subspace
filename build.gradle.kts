@@ -10,7 +10,8 @@ plugins {
 // Builds both apps into the clone of the public subspace-downloads repository beside this one, with the
 // version.json that the Update button reads. Only built files go there: this source is private.
 tasks.register("updateDownloads") {
-    dependsOn(":app:assembleDebug", ":desktop:distZip", ":desktop:nativeZip")
+    // The tests because IdentityTest is what stops a release that would give everyone a new address.
+    dependsOn(":app:assembleDebug", ":desktop:distZip", ":desktop:nativeZip", ":desktop:test")
     // The exe download goes beside the zip, not in place of it. `Updates.ZIP` is what the PC's
     // Update button fetches, and only the zip layout can replace itself: an app image has `app/`
     // and `runtime/` instead of the `desktop.jar` beside `bin/subspace.bat` that `Updater.home`
@@ -41,6 +42,10 @@ tasks.register("updateDownloads") {
                     "update without uninstalling, which deletes their identity and messages. Copy " +
                     ".android/debug.keystore from the PC that has that key into this user's .android folder."
             )
+        }
+        // Under any other id it would install beside the old app, as somebody new.
+        if ("\"applicationId\": \"club.laindon.mesh\"" !in File(apk.parentFile, "output-metadata.json").readText()) {
+            throw GradleException("Not published. The Android applicationId is no longer club.laindon.mesh.")
         }
         val files = built.map { (to, from) ->
             from.copyTo(File(downloads, to), overwrite = true)
