@@ -24,7 +24,7 @@ hand to residents — see [What is not done yet](#what-is-not-done-yet).
 These are test builds. The APK is signed with the debug key of the PC that built it, so one built on
 another PC will not install over it, and uninstalling first deletes that phone's keys and messages.
 
-**To update:** double-click the logo, then press **Check for updates**. It reads
+**To update:** press **About** on the picture at the top, then press **Check for updates**. It reads
 `version.json` in the public [subspace-downloads](https://github.com/laindonlad/subspace-downloads) repository, which holds
 the built apps and none of this source. Nothing checks the internet by itself. Versions before 0.2 have no such button.
 

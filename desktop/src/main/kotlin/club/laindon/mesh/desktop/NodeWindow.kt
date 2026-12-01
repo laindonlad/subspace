@@ -11,6 +11,7 @@ import club.laindon.mesh.desktop.ui.MeScreen
 import club.laindon.mesh.desktop.ui.NavItem
 import club.laindon.mesh.desktop.ui.NodeScreen
 import club.laindon.mesh.desktop.ui.Palette
+import club.laindon.mesh.desktop.ui.Pill
 import club.laindon.mesh.desktop.ui.Scene
 import club.laindon.mesh.desktop.ui.Screen
 import club.laindon.mesh.desktop.ui.Type
@@ -98,7 +99,7 @@ class NodeWindow(
         screen("Board", Art.BOARD, BoardScreen(model) { navItems["Board"]?.badge = it })
         screen("Me", Art.PERSON, MeScreen(model))
         screen("Node", Art.HUB, NodeScreen(model, commands) { quit() })
-        // Not in the bar along the bottom: reached from the logo.
+        // Not in the bar along the bottom: reached from the button on the header.
         val about = AboutScreen(Updater(arguments), { model.newerVersion }, { open(before) }, { quit() })
         screens[ABOUT] = about
         deck.add(about.view, ABOUT)
@@ -128,16 +129,20 @@ class NodeWindow(
         Timer(REFRESH_MS) { refresh() }.start()
         open("Inbox")
         frame.isVisible = true
+        navItems["Inbox"]?.requestFocusInWindow() // or it starts on About, the first button there is
     }
 
     private fun statusStrip(): JComponent {
-        scene.border = pad(14, 18, 40, 18)
+        scene.border = pad(14, 18, 8, 12)
         val logo = Logo(44).apply { toolTipText = "Double-click: " + About.TITLE }
-        onDoubleClick(logo) {
-            open(ABOUT)
-            (screens[ABOUT] as AboutScreen).top()
-        }
+        onDoubleClick(logo) { openAbout() }
         scene.add(iconRow(logo, column(0, label("Subspace", Type.BRAND, Palette.TEXT), mode, linked)))
+        // On the rooftops, clear of the mesh and the words.
+        scene.add(JPanel(BorderLayout()).apply {
+            isOpaque = false
+            border = pad(4, 0, 0, 0)
+            add(Pill(About.BUTTON, filled = true, icon = Art.INFO, quiet = true) { openAbout() }, BorderLayout.EAST)
+        })
         status.border = pad(6, 4, 0, 4)
         return JPanel(VStack()).apply {
             background = Palette.INK
@@ -167,6 +172,11 @@ class NodeWindow(
         refresh()
     }
 
+    private fun openAbout() {
+        open(ABOUT)
+        (screens[ABOUT] as AboutScreen).top()
+    }
+
     /** The peer count has no flow behind it, and the dial outcomes are a plain map: so, a timer. */
     private fun refresh() {
         val running = model.running.value
@@ -178,7 +188,7 @@ class NodeWindow(
         scene.show(running, model.isHub, peers)
         val build = model.newerVersion
         if ((build > 0) != newer.isVisible) newer.isVisible = build > 0
-        if (build > 0) newer.put(About.newerSeen(build) + " Double-click the logo for how to update.")
+        if (build > 0) newer.put(About.newerSeen(build) + " Press About for how to update.")
         screens[current]?.tick()
     }
 

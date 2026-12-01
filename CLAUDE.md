@@ -85,7 +85,7 @@ instead of two that have to be kept in agreement.
   update/      Updates: the About screen's Update button. Reads version.json in the public downloads repo
   util/        MeshLog (each platform installs a sink)
   art/         Art: icons, logo, the scene and its colours, as path data. Nothing in it draws.
-               About: the words of the About screen (double-click the logo), for both apps
+               About: the words of the About screen (the About button on the header), for both apps
 
 :app         Android
   ui/          Compose screens, watching MeshState and MeshViewModel

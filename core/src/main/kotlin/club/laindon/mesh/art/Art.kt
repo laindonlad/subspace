@@ -40,6 +40,7 @@ object Art {
         ring(5f, 17f, 2.4f) + ring(12f, 7f, 2.4f) + ring(19f, 17f, 2.4f),
     )
     val WARNING = Icon("M12 4 L21 19.5 L3 19.5 Z M12 10 L12 13.8", ring(12f, 16.7f, 1f))
+    val INFO = Icon(ring(12f, 12f, 8.5f) + "M12 11 L12 16.5", ring(12f, 7.8f, 1.2f))
     val SEARCH = Icon(ring(10.5f, 10.5f, 6f) + "M15 15 L20 20")
     val REPLY = Icon("M10 6 L4.5 11 L10 16 M4.5 11 L14 11 C18 11 20 14 20 18")
     val BIN = Icon(

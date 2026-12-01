@@ -10,6 +10,9 @@ object About {
 
     const val TITLE = "About Subspace"
 
+    /** The button on the header picture. */
+    const val BUTTON = "About"
+
     const val UPDATE = "Check for updates"
     const val UPDATE_TITLE = "Version " + Version.NAME
     const val UPDATE_NOTE =

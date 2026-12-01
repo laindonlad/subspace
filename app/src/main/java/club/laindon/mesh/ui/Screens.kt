@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -61,7 +62,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -1219,12 +1219,7 @@ private fun StatusStrip(vm: MeshViewModel) {
                 Logo(
                     40.dp,
                     Modifier
-                        .pointerInput(vm) { detectTapGestures(onDoubleTap = { vm.about = true }) }
-                        // A screen reader's double tap is a click, so it needs one to press.
-                        .semantics {
-                            contentDescription = About.TITLE
-                            onClick { vm.about = true; true }
-                        },
+                        .pointerInput(vm) { detectTapGestures(onDoubleTap = { vm.about = true }) },
                 )
                 Spacer(Modifier.width(10.dp))
                 Column {
@@ -1245,6 +1240,23 @@ private fun StatusStrip(vm: MeshViewModel) {
                         style = MaterialTheme.typography.labelMedium,
                         color = Color(0xFFF2FFF8),
                     )
+                }
+            }
+            // On the rooftops, clear of the mesh and the words. A finger gets 48dp, more than is drawn.
+            Surface(
+                onClick = { vm.about = true },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 10.dp),
+                shape = CircleShape,
+                color = rgb(Art.MINT),
+                contentColor = rgb(Art.INK),
+            ) {
+                Row(
+                    Modifier.padding(start = 8.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Glyph(Art.INFO, size = 16.dp, tint = rgb(Art.INK))
+                    Spacer(Modifier.width(5.dp))
+                    Text(About.BUTTON, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
