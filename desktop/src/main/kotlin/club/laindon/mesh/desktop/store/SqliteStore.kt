@@ -261,6 +261,21 @@ class SqliteStore(databaseFile: File) {
             write { update("DELETE FROM records WHERE id = ? AND courier = 1", refId) }
         }
 
+        override suspend fun stubCarried(before: Long, until: Long) {
+            write { update(
+                """INSERT OR IGNORE INTO stubs (id, until)
+                 SELECT id, MIN(expires, ?) FROM records
+                 WHERE courier = 1 AND kind = 'mail' AND receivedAt < ?""",
+                until, before,
+            ) }
+        }
+
+        override suspend fun pruneCarried(before: Long): Int =
+            write { update(
+                "DELETE FROM records WHERE courier = 1 AND kind = 'mail' AND receivedAt < ?",
+                before,
+            ) }
+
         override suspend fun pruneExpired(now: Long): Int =
             write { update("DELETE FROM records WHERE expires <= ?", now) }
 

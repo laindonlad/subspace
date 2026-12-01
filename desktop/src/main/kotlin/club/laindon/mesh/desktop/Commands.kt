@@ -34,6 +34,7 @@ class Commands(private val node: DesktopNode) {
         hub on | off            hub mode: take everything, serve the noticeboard
         home <n>|none           the hub you collect from (number from contacts)
         copies 16|24|32         copies each message you write starts with
+        carry <days>|forever    how long to hold mail carried for other people
         contacts                everyone we can write to
         add <contact code>      add a contact from a pasted subspace:1:... code
         confirm <n> [yes]       check a contact met nearby really is who they say
@@ -73,6 +74,7 @@ class Commands(private val node: DesktopNode) {
                 "hub" -> setHub(rest)
                 "home" -> home(rest)
                 "copies" -> copies(rest)
+                "carry" -> carry(rest)
                 "contacts" -> contacts()
                 "add" -> addContact(rest)
                 "confirm" -> confirm(rest)
@@ -116,6 +118,10 @@ class Commands(private val node: DesktopNode) {
             line("Peers now", node.connectedPeers.toString())
             line("Records held", held.toString())
             line("Store", megabytes(used) + " of " + megabytes(mailbox.courierCapBytes) + " cap")
+            if (!node.settings.isHub) {
+                val days = mailbox.courierDays
+                line("Carrying", if (days <= 0) "until it expires" else days.toString() + " days")
+            }
             line("Data", node.files.directory.absolutePath)
             if (node.settings.isHub && node.settings.webPort > 0) {
                 line("Noticeboard", "http://localhost:" + node.settings.webPort)
@@ -169,6 +175,23 @@ class Commands(private val node: DesktopNode) {
             mailbox.copies = n
         }
         return "New messages start with " + mailbox.copies + " copies."
+    }
+
+    /** A hub ignores this, so say so rather than letting someone set it and wonder. */
+    private fun carry(rest: String): String {
+        if (rest.isNotBlank()) {
+            val word = rest.trim().lowercase()
+            val n = if (word == "forever") 0 else word.toIntOrNull()?.takeIf { it in Mailbox.CARRY_CHOICES }
+                ?: return "carry " + Mailbox.CARRY_CHOICES.filter { it > 0 }.joinToString("|") + "|forever"
+            mailbox.courierDays = n
+        }
+        val days = mailbox.courierDays
+        val said = if (days <= 0) {
+            "Other people's mail is held until it expires."
+        } else {
+            "Other people's mail is let go after " + days + " days."
+        }
+        return if (node.settings.isHub) said + " A hub ignores this: it holds everything." else said
     }
 
     private fun home(rest: String): String {

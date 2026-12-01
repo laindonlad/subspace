@@ -37,6 +37,14 @@ class Prefs(context: Context) : Settings {
         get() = p.getLong(K_CAP, 50L * 1024 * 1024)
         set(v) = p.edit().putLong(K_CAP, v).apply()
 
+    /**
+     * Days this phone carries other people's mail before letting it go. A week by default: a
+     * phone is a courier, not an archive, and nobody should have to think about this.
+     */
+    override var courierDays: Int
+        get() = p.getInt(K_CARRY, Mailbox.CARRY_DAYS)
+        set(v) = p.edit().putInt(K_CARRY, v).apply()
+
     /** Default expiry for new mail, in days. */
     override var expiryDays: Int
         get() = p.getInt(K_EXPIRY, 30)
@@ -78,6 +86,7 @@ class Prefs(context: Context) : Settings {
         const val K_NAME = "display_name"
         const val K_SERVICE = "service_enabled"
         const val K_CAP = "courier_cap"
+        const val K_CARRY = "courier_days"
         const val K_EXPIRY = "expiry_days"
         const val K_COPIES = "copies"
         const val K_HOME_HUB = "home_hub"

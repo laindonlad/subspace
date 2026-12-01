@@ -58,6 +58,13 @@ private const val COPIES_NOTE =
     "How many copies of each message you write can be handed from phone to phone. More can arrive " +
         "sooner, and costs other phones more battery and space. It applies to new messages. Hubs " +
         "and the person it is for are not counted."
+private fun carryLabel(days: Int): String = if (days <= 0) "Until it expires" else days.toString() + " days"
+
+private const val CARRY_NOTE =
+    "How long this node holds mail it is only carrying for other people, before letting it go. " +
+        "Shorter keeps it emptier; longer gives a message more chances to reach a hub. Your own " +
+        "messages and mail sent to you are not touched, and nor is the noticeboard. A hub keeps " +
+        "everything until it expires."
 private const val HOME_HUB_NOTE =
     "Where you collect your mail. Optional. Mail for you then heads for that hub instead of going " +
         "anywhere. Everyone you have confirmed is told, hubs and people, and hubs pass it to hubs " +
@@ -771,6 +778,7 @@ internal class MeScreen(private val model: ClientModel) : Screen {
     private val page = note("")
     private val homeHub = column(6)
     private val copies = column(6)
+    private val carry = column(6)
     private var hubs = emptyList<Contact>()
     private var blocked = emptyList<Blocked>()
     private val blockedList = column(6)
@@ -808,6 +816,7 @@ internal class MeScreen(private val model: ClientModel) : Screen {
             page,
             homeHub,
             copies,
+            carry,
             inline(run),
             held,
             inline(
@@ -829,6 +838,7 @@ internal class MeScreen(private val model: ClientModel) : Screen {
         showPage(model.isHub)
         showRouting(model.isHub)
         drawCopies()
+        drawCarry()
         model.watch(model.contacts) { people ->
             hubs = people.filter { it.isHub }
             drawHomeHub()
@@ -855,6 +865,7 @@ internal class MeScreen(private val model: ClientModel) : Screen {
     private fun showRouting(isHub: Boolean) {
         homeHub.isVisible = !isHub
         copies.isVisible = !isHub
+        carry.isVisible = !isHub
     }
 
     private fun drawBlocked() {
@@ -895,6 +906,22 @@ internal class MeScreen(private val model: ClientModel) : Screen {
         }
         copies.replaceWith(
             listOf(section(Art.COPY, "Copies of each message"), note(COPIES_NOTE), inline(*choices.toTypedArray()))
+        )
+    }
+
+    private fun drawCarry() {
+        val choices = Mailbox.CARRY_CHOICES.map { n ->
+            Pill(
+                carryLabel(n) + (if (n == Mailbox.CARRY_DAYS) " (normal)" else ""),
+                filled = n == model.courierDays,
+            ) { model.chooseCourierDays(n) { drawCarry() } }
+        }
+        carry.replaceWith(
+            listOf(
+                section(Art.HOPS, "Carrying for other people"),
+                note(CARRY_NOTE),
+                inline(*choices.toTypedArray()),
+            )
         )
     }
 

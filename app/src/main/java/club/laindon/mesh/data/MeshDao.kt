@@ -232,6 +232,16 @@ interface RecordDao : RecordStore {
     @Query("DELETE FROM records WHERE id = :refId AND courier = 1")
     override suspend fun dropCourierCopy(refId: String)
 
+    @Query(
+        """INSERT OR IGNORE INTO stubs (id, until)
+           SELECT id, MIN(expires, :until) FROM records
+           WHERE courier = 1 AND kind = 'mail' AND receivedAt < :before"""
+    )
+    override suspend fun stubCarried(before: Long, until: Long)
+
+    @Query("DELETE FROM records WHERE courier = 1 AND kind = 'mail' AND receivedAt < :before")
+    override suspend fun pruneCarried(before: Long): Int
+
     @Query("DELETE FROM records WHERE expires <= :now")
     override suspend fun pruneExpired(now: Long): Int
 

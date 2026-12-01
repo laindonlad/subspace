@@ -714,6 +714,7 @@ fun MeScreen(
             } else {
                 HomeHub(vm, contacts.filter { c -> c.isHub && blocked.none { it.mailboxId == c.mailboxId } })
                 Copies(vm)
+                Carrying(vm)
             }
         }
 
@@ -964,6 +965,29 @@ private fun Copies(vm: MeshViewModel) {
     }
 }
 
+@Composable
+private fun Carrying(vm: MeshViewModel) {
+    Section(Art.HOPS, "Carrying for other people", Modifier.padding(top = 16.dp))
+    Text(
+        CARRY_NOTE,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Mailbox.CARRY_CHOICES.forEach { n ->
+        Text(
+            (if (vm.courierDays == n) "●  " else "○  ") + carryLabel(n) +
+                (if (n == Mailbox.CARRY_DAYS) " (normal)" else ""),
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { vm.chooseCourierDays(n) }
+                .padding(vertical = 8.dp),
+        )
+    }
+}
+
+private fun carryLabel(days: Int): String = if (days <= 0) "Until it expires" else days.toString() + " days"
+
 // ---- about --------------------------------------------------------------
 
 /** Drawn over the tabs rather than instead of them, so that a half-written message is still there after. */
@@ -1135,6 +1159,11 @@ private const val COPIES_NOTE =
     "How many copies of each message you write can be handed from phone to phone. More can arrive " +
         "sooner, and costs other phones more battery and space. It applies to new messages. Hubs " +
         "and the person it is for are not counted."
+private const val CARRY_NOTE =
+    "How long this phone holds mail it is only carrying for other people, before letting it go. " +
+        "Shorter keeps the phone emptier and leaves less behind if it is lost; longer gives a " +
+        "message more chances to reach a hub. Your own messages and mail sent to you are not " +
+        "touched, and nor is the noticeboard. A hub keeps everything until it expires."
 private const val HOME_HUB_NOTE =
     "Where you collect your mail. Optional. Mail for you then heads for that hub instead of going " +
         "anywhere. Everyone you have confirmed is told, hubs and people, and hubs pass it to hubs " +

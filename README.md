@@ -45,6 +45,11 @@ here. Always build on the same PC, for the signing reason above:
 - **Store-carry-forward.** Phones carry other people's sealed mail as couriers. Hubs hold
   everything in their area. Receipts travel back the same way, and every copy of an acknowledged
   message is dropped.
+- **A phone is a courier, not an archive.** Mail it is only carrying for somebody else is let go
+  after a week, so a phone does not fill up with post that will never be read on it and does not
+  quietly become a record of who was writing to whom. Your own messages, mail sent to you and the
+  noticeboard are untouched; a hub keeps everything until it expires, because it is the mailbox of
+  record. Settings offers 2, 7 or 14 days, or until it expires.
 - **Home hubs, if you want one.** Choose the hub you collect from and your mail heads for it. Hubs
   say where they stand; phones do not. Mail is passed only to phones nearer its hub than the
   nearest copy known, and a note of how far it has got stops those further back passing it on.
@@ -252,7 +257,8 @@ record count and timeout lands there with a timestamp. Against the test table in
 Deliberate limits in this build, worth knowing before you read the numbers: a message body is
 capped at **16 KB** (no photos), one record per Nearby frame, a hub hands a passing phone at most
 **255** courier messages per meeting, at most **400** records are accepted from one peer per
-meeting, a message has **16** copies (**24** or **32** if chosen) and a hub gives it to **8** phones a day, a link is abandoned after **90 seconds**, and the same peer is not retried for **60
+meeting, a message has **16** copies (**24** or **32** if chosen) and a hub gives it to **8** phones a day, a phone lets go of
+mail it is only carrying after **7 days**, a link is abandoned after **90 seconds**, and the same peer is not retried for **60
 seconds** after a sync so the radio goes quiet.
 
 ## Watching it on a PC

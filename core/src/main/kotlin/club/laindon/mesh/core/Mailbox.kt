@@ -201,6 +201,16 @@ class Mailbox(
         get() = prefs.copies.takeIf { it in COPY_CHOICES } ?: SHARES
         set(v) { prefs.copies = v }
 
+    // ---- carrying for other people --------------------------------------
+
+    /**
+     * Days this device carries other people's mail before letting it go, or zero for until it
+     * expires. Anything not offered is the default.
+     */
+    var courierDays: Int
+        get() = prefs.courierDays.takeIf { it in CARRY_CHOICES } ?: CARRY_DAYS
+        set(v) { prefs.courierDays = v }
+
     // ---- home hub -------------------------------------------------------
 
     val homeHub: String get() = prefs.homeHub
@@ -475,6 +485,7 @@ class Mailbox(
         forget(now)
         announce()
         var dropped = 0
+        dropped += letGo(now)
         val cap = prefs.courierCapBytes
         if (records.totalBytes() > cap) {
             for (r in records.oldestCourier(500)) {
@@ -488,6 +499,28 @@ class Mailbox(
             MeshLog.i(TAG, "sweep: " + pruned + " expired, " + dropped + " courier dropped")
         }
         return pruned + dropped
+    }
+
+    /**
+     * Let go of other people's mail this device has carried long enough.
+     *
+     * A phone is a courier, not a mailbox: holding a stranger's message for the full 30 days fills
+     * the phone with post that will never be read on it, and leaves a record of who was writing to
+     * whom for anyone who later reads the device. After [courierDays] it is stubbed and dropped.
+     *
+     * A hub never does this, whatever its setting says: it is the mailbox of record, and mail
+     * waiting there is waiting for its owner to collect it.
+     *
+     * Only courier copies of `mail` go. Mail addressed to the owner, the owner's own post, notices
+     * and the announcements that carry people's keys all stay until they expire.
+     */
+    private suspend fun letGo(now: Long): Int {
+        if (prefs.isHub) return 0
+        val days = courierDays
+        if (days <= 0) return 0
+        val before = now - TimeUnit.DAYS.toMillis(days.toLong())
+        records.stubCarried(before, stubUntil())
+        return records.pruneCarried(before)
     }
 
     /** Where people collect, and where this phone has been, kept only while it is of use. */
@@ -837,6 +870,16 @@ class Mailbox(
         private val PROGRESS_LASTS_MS = TimeUnit.DAYS.toMillis(1)
 
         private const val RELAY_EVERY_MS = 60_000L
+
+        /**
+         * Days a phone carries other people's mail before letting it go. A week is long enough to
+         * reach a hub by way of several meetings and short enough that a phone does not silently
+         * become an archive of everyone else's post.
+         */
+        const val CARRY_DAYS = 7
+
+        /** What the Settings screen offers. Zero is "until it expires", which is what a hub does. */
+        val CARRY_CHOICES = listOf(2, CARRY_DAYS, 14, 0)
 
         /** How long a deleted or delivered record is remembered by its id. */
         private val STUB_MS = TimeUnit.DAYS.toMillis(30)

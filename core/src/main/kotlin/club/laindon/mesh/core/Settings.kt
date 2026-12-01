@@ -5,7 +5,8 @@ package club.laindon.mesh.core
  * (`Prefs`), the desktop node with a properties file.
  *
  * The defaults are the deliberate limits from the design and belong in the implementations:
- * 50 MB of courier storage and 30-day expiry. Change them there, not at a call site.
+ * 50 MB of courier storage, 30-day expiry and a week of carrying. Change them there, not at a
+ * call site.
  */
 interface Settings {
     var isHub: Boolean
@@ -16,6 +17,12 @@ interface Settings {
 
     /** Storage ceiling for other people's mail, in bytes. */
     var courierCapBytes: Long
+
+    /**
+     * Days this device carries other people's mail before letting it go. Zero means until it
+     * expires, which is what a hub does whatever this says: a hub is the mailbox of record.
+     */
+    var courierDays: Int
 
     /** Default expiry for new mail, in days. */
     var expiryDays: Int

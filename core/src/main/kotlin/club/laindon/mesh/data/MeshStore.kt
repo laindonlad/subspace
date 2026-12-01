@@ -123,6 +123,23 @@ interface RecordStore {
     /** A receipt lets every courier drop its copy of the original. */
     suspend fun dropCourierCopy(refId: String)
 
+    /**
+     * Stub the carried mail [pruneCarried] is about to let go of, so that the next peer does not
+     * hand it straight back and spend another of its copies on this device.
+     *
+     * The stub lasts until the record's own expiry, having retired from carrying this message, but
+     * no longer than [until]: an unbounded one would let a flood of far-dated records leave this
+     * device refusing real mail for ever.
+     */
+    suspend fun stubCarried(before: Long, until: Long)
+
+    /**
+     * Let go of other people's mail received before [before]. Only `mail` held as a courier copy:
+     * our own post, mail addressed to us, notices and announcements all stay, and so does
+     * everything on a hub, which never calls this.
+     */
+    suspend fun pruneCarried(before: Long): Int
+
     suspend fun pruneExpired(now: Long): Int
     suspend fun totalBytes(): Long
 

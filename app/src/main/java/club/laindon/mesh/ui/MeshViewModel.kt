@@ -283,6 +283,19 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
         _toast.value = "New messages start with " + copies + " copies"
     }
 
+    var courierDays by mutableStateOf(mailbox.courierDays)
+        private set
+
+    fun chooseCourierDays(n: Int) {
+        mailbox.courierDays = n
+        courierDays = mailbox.courierDays
+        _toast.value = if (n <= 0) {
+            "Other people's mail is kept until it expires"
+        } else {
+            "Other people's mail is let go after " + n + " days"
+        }
+    }
+
     fun sweep() = viewModelScope.launch {
         val n = mailbox.sweep()
         _toast.value = if (n == 0) "Nothing to clear" else "Cleared " + n + " records"

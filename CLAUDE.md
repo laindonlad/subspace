@@ -224,6 +224,16 @@ order; a coroutine per frame would let `done` overtake records.
   replaces our own count. Shares are spent on `confirmSent`, so a dropped link can add a copy or two.
 - **Part delivery is gossip**, so it only stops phone-to-phone relaying. It must never delete a copy
   or stop one going to a hub or the recipient.
+- **A phone lets go of what it only carries**, after `Settings.courierDays` (7 by default, 0 for
+  never). `Mailbox.letGo` in `sweep` stubs then drops courier copies of `mail` by `receivedAt`,
+  which is local and never sent, so `ingest` keeps whatever it is given. Only `kind = 'mail'` with
+  `courier = 1`: mail to the owner, the owner's own post, notices and the `keyreg`/`hub`
+  announcements that carry people's keys all stay. **A hub never does it at all** — it is the
+  mailbox of record, so `letGo` returns early on `isHub` whatever the setting says. The stub is
+  needed or the next peer hands the record straight back and spends another of its copies here;
+  it is capped at `STUB_MS` so a flood of far-dated records cannot leave a phone refusing real
+  mail for ever. `:sim` does not model `sweep`, so its tables are optimistic for any run longer
+  than the retention — the default `batch 2 4` is two days, well inside it.
 
 `Mailbox.ingest()` is the only way a record enters the store. It dedupes by `id`, rejects expired
 records, rejects a bad signature when we hold the sender's key, decrypts anything addressed to us,
@@ -314,7 +324,8 @@ outbound record delivered and dropping any courier copy.
 
 Body 16 KB (no photos), one record per Nearby frame, 255 courier messages handed to a passing
 phone per meeting, 400 records sent to or accepted from one peer per meeting, 8000 ids listed, 90 s session timeout, 60 s
-per-peer reconnect cooldown, 50 MB courier storage cap, 30-day default expiry. They are named
+per-peer reconnect cooldown, 50 MB courier storage cap, 30-day default expiry, 7 days carrying
+other people's mail. They are named
 constants in `Wire`, `Mailbox`, `SyncEngine`, `NearbyTransport` and `Prefs` — change them there,
 not inline.
 

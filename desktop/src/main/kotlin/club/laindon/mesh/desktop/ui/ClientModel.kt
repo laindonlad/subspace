@@ -143,6 +143,17 @@ internal class ClientModel(private val node: DesktopNode) {
         "New messages start with " + mailbox.copies + " copies"
     }
 
+    val courierDays: Int get() = mailbox.courierDays
+
+    fun chooseCourierDays(n: Int, done: (Boolean) -> Unit) = act(done) {
+        mailbox.courierDays = n
+        if (n <= 0) {
+            "Other people's mail is kept until it expires"
+        } else {
+            "Other people's mail is let go after " + n + " days"
+        }
+    }
+
     fun sweep() = act {
         val n = mailbox.sweep()
         if (n == 0) "Nothing to clear" else "Cleared $n records"

@@ -31,6 +31,7 @@ class ParityTest {
         override var displayName = "n"
         override var serviceEnabled = true
         override var courierCapBytes = 50L * 1024 * 1024
+        override var courierDays = 0
         override var expiryDays = 30
         override var homeHub = ""
         override var homeHubAt = 0L

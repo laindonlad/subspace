@@ -105,6 +105,14 @@ class FileSettings(file: File) : PropertyFile(file, "Subspace node settings"), S
         get() = long(K_CAP, 2L * 1024 * 1024 * 1024)
         set(v) = set(K_CAP, v.toString())
 
+    /**
+     * Zero: a PC node holds other people's mail until it expires. It is almost always a hub, which
+     * ignores this anyway, and a node on mains with a disk has no reason to let go early.
+     */
+    override var courierDays: Int
+        get() = int(K_CARRY, 0)
+        set(v) = set(K_CARRY, v.toString())
+
     override var expiryDays: Int
         get() = int(K_EXPIRY, 30)
         set(v) = set(K_EXPIRY, v.toString())
@@ -176,6 +184,7 @@ class FileSettings(file: File) : PropertyFile(file, "Subspace node settings"), S
         const val K_NAME = "name"
         const val K_SERVICE = "autostart"
         const val K_CAP = "courier.cap.bytes"
+        const val K_CARRY = "courier.days"
         const val K_EXPIRY = "expiry.days"
         const val K_COPIES = "copies"
         const val K_HOME_HUB = "home.hub"

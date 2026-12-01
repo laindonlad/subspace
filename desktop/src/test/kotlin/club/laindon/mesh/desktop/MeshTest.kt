@@ -44,6 +44,7 @@ class MeshTest {
         override var displayName = ""
         override var serviceEnabled = true
         override var courierCapBytes = 50L * 1024 * 1024
+        override var courierDays = 0
         override var expiryDays = 30
         override var homeHub = ""
         override var homeHubAt = 0L
@@ -125,6 +126,16 @@ class MeshTest {
         from.mailbox.compose(from.knows(to), text).getOrThrow()
 
     private suspend fun inbox(n: Node) = n.mailbox.inbox().first()
+
+    private fun days(n: Long) = TimeUnit.DAYS.toMillis(n)
+
+    /**
+     * A record as it looks after this device has been holding it for a while. `receivedAt` is local
+     * and never sent, so `ingest` keeps whatever it is given: backdating it here is what lets a
+     * test reach [Mailbox.sweep]'s decision without waiting a week.
+     */
+    private fun MeshRecord.carriedFor(ago: Long) =
+        copy(text = null, receivedAt = System.currentTimeMillis() - ago)
 
     // ---- the four bugs ---------------------------------------------------
 
@@ -249,6 +260,79 @@ class MeshTest {
         assertTrue(bob.store.records.exists(m.id))
         bob.store.records.pruneStubs(System.currentTimeMillis() + TimeUnit.DAYS.toMillis(31))
         assertFalse(bob.store.records.exists(m.id))
+    }
+
+    // ---- letting go of what we only carry --------------------------------
+
+    @Test
+    fun `a phone lets go of mail it has carried long enough`() = runBlocking<Unit> {
+        val ann = Node("ann")
+        val bob = Node("bob")
+        val carol = Node("carol")
+        carol.settings.courierDays = 2
+        val m = write(ann, bob)
+
+        assertEquals(Mailbox.Ingest.NEW, carol.mailbox.ingest(m.carriedFor(days(1))))
+        carol.mailbox.sweep()
+        assertTrue(carol.holds(m.id), "two days of carrying is what was asked for")
+
+        val older = Node("older")
+        older.settings.courierDays = 2
+        older.mailbox.ingest(m.carriedFor(days(3)))
+        older.mailbox.sweep()
+        assertFalse(older.holds(m.id))
+        // Stubbed, or the next peer hands it back and spends another of its copies on this phone.
+        assertTrue(older.store.records.exists(m.id))
+        assertTrue(m.id in older.mailbox.heldIds())
+    }
+
+    @Test
+    fun `letting go keeps our own post and our own mail`() = runBlocking<Unit> {
+        val ann = Node("ann")
+        val bob = Node("bob")
+        bob.settings.courierDays = 2
+
+        val mine = write(bob, ann)                                  // bob wrote this one
+        val forMe = write(ann, bob)                                 // and this one is addressed to bob
+        val notice = ann.mailbox.postNotice("hall is open")
+        ann.mailbox.announce()
+        val keyreg = ann.store.records.ownOfKind(ann.id, MeshRecord.KIND_KEYREG, 0).single()
+        bob.mailbox.ingest(forMe.carriedFor(days(30)))
+        bob.mailbox.ingest(notice.carriedFor(days(30)))
+        bob.mailbox.ingest(keyreg.carriedFor(days(30)))
+
+        bob.mailbox.sweep()
+
+        assertTrue(bob.holds(mine.id), "our own post is not somebody else's mail")
+        assertTrue(bob.holds(forMe.id), "mail to us is ours to keep")
+        assertTrue(bob.holds(notice.id), "a notice is for the board, not a delivery")
+        assertTrue(bob.holds(keyreg.id), "dropping keys would stop us checking signatures")
+    }
+
+    @Test
+    fun `a hub holds other people's mail however long it has had it`() = runBlocking<Unit> {
+        val ann = Node("ann")
+        val bob = Node("bob")
+        val hub = Node("hub", hub = true)
+        hub.settings.courierDays = 2 // ignored: a hub is the mailbox of record
+
+        val m = write(ann, bob)
+        hub.mailbox.ingest(m.carriedFor(days(30)))
+        hub.mailbox.sweep()
+        assertTrue(hub.holds(m.id), "mail at a hub is waiting to be collected")
+    }
+
+    @Test
+    fun `zero days means carry it until it expires`() = runBlocking<Unit> {
+        val ann = Node("ann")
+        val bob = Node("bob")
+        val carol = Node("carol")
+        carol.settings.courierDays = 0
+
+        val m = write(ann, bob)
+        carol.mailbox.ingest(m.carriedFor(days(29)))
+        carol.mailbox.sweep()
+        assertTrue(carol.holds(m.id))
     }
 
     @Test
