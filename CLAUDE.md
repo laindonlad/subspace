@@ -373,15 +373,17 @@ not inline.
   there is still internet.
 - **A PC hub needs no pairing, but the phone's "Answer a PC hub" switch must be on** (the default).
   On the paired fallback, `service not found (10108)` means paired but not listening.
-- **The exe cannot update itself yet.** `./gradlew :desktop:nativeZip` wraps the node as
-  `Subspace.exe` with a jlink runtime inside, so a PC needs no Java at all, and it is **not** what
-  `updateDownloads` publishes. The Update button is tied to the jar layout: `Updater.home()` wants
+- **The exe cannot update itself.** `./gradlew :desktop:nativeZip` wraps the node as `Subspace.exe`
+  with a jlink runtime inside, so a PC needs no Java at all, and `updateDownloads` publishes it
+  **beside** the zip as `subspace-windows-exe.zip`, about 75 MB against the zip's 44. It is beside
+  and not instead: the Update button is tied to the jar layout, because `Updater.home()` wants
   `desktop.jar` beside `bin/subspace.bat`, `unpack` checks for both, and `Swap` moves `lib` and
   `bin` and restarts through `javaw.exe`. An app image has `app/` and `runtime/` and neither of
-  those files, so publishing it as-is would leave every PC saying "not started from the Windows
-  download". Teach `Updater` and `Swap` the second layout before switching what is published. The
-  download also goes from 44 MB to about 77 MB, which matters when it arrives over somebody's
-  hotspot.
+  those files, so `home()` returns null and that copy says "not started from the Windows download"
+  and asks to be downloaded again by hand — a dead end, not a broken install. Teach `Updater` and
+  `Swap` the app-image layout before making the exe what the button fetches (`Updates.ZIP`). A
+  third file in `version.json` is safe because `Updates.check` looks up its own file by name, so
+  nothing else sees it; every release now adds about 135 MB to the public repository's history.
 - **A phone's BLE address changes about every 15 minutes.** Never key anything lasting on it.
 - **The BLE helper is an unsigned exe**, so Smart App Control or antivirus may block it.
 - **`WinBluetooth` is x64 Windows only.** `SOCKET` is declared as a Kotlin `Long`, the struct

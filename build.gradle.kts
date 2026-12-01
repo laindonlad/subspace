@@ -10,10 +10,15 @@ plugins {
 // Builds both apps into the clone of the public subspace-downloads repository beside this one, with the
 // version.json that the Update button reads. Only built files go there: this source is private.
 tasks.register("updateDownloads") {
-    dependsOn(":app:assembleDebug", ":desktop:distZip")
+    dependsOn(":app:assembleDebug", ":desktop:distZip", ":desktop:nativeZip")
+    // The exe download goes beside the zip, not in place of it. `Updates.ZIP` is what the PC's
+    // Update button fetches, and only the zip layout can replace itself: an app image has `app/`
+    // and `runtime/` instead of the `desktop.jar` beside `bin/subspace.bat` that `Updater.home`
+    // looks for, so the exe says so and asks to be downloaded again by hand.
     val built = mapOf(
         "subspace-android.apk" to file("app/build/outputs/apk/debug/app-debug.apk"),
         "subspace-windows.zip" to file("desktop/build/distributions/subspace.zip"),
+        "subspace-windows-exe.zip" to file("desktop/build/distributions/subspace-windows-native.zip"),
     )
     val downloads = file("../subspace-downloads")
     val code = providers.gradleProperty("subspace.version").get()

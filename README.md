@@ -136,6 +136,13 @@ first, or `./gradlew updateDownloads`, which builds the APK before packing it. T
 deliberately not made to depend on `:app`, so that `:core` and `:desktop` keep building with no
 Android SDK anywhere.
 
+A PC with no Java at all runs the other download. `./gradlew :desktop:nativeZip` wraps the node as
+`Subspace.exe` with a cut-down Java runtime inside, about 76 MB, published beside the zip as
+`subspace-windows-exe.zip`. It carries the Android app the same way, so it still hands it out as a
+hub, but it is the one layout that cannot replace itself: `Updater` and `Swap` know only the zip's
+`desktop.jar` beside `bin/subspace.bat`, so its Update button says this copy was not started from
+the Windows download and asks for a fresh one by hand.
+
 The window is a client as well as a hub: the phone's Inbox, Write, Board and Me screens, plus a
 **Node** screen with the phones in range, the activity log and the console's commands.
 
