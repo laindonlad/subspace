@@ -41,4 +41,11 @@ interface Settings {
 
     /** Noticeboard rooms added on this device, one to a line. */
     var rooms: String
+
+    /**
+     * When this device joined the mesh, in millis. It asks peers for no notice posted before
+     * then, so arriving does not mean a month of other people's board. Zero means not yet
+     * stamped; `Mailbox.announce` does that on first run.
+     */
+    var joinedAt: Long
 }

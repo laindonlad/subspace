@@ -51,6 +51,7 @@ class MeshTest {
         override var blockedAt = 0L
         override var rooms = ""
         override var copies = Mailbox.SHARES
+        override var joinedAt = 0L
     }
 
     private class Node(val label: String, hub: Boolean = false) {
@@ -822,6 +823,68 @@ class MeshTest {
         bob.mailbox.markAllRead(emptyList())
         bob.mailbox.markAllRead(List(1200) { "x$it" } + bob.mailbox.notices().first().map { it.id })
         assertEquals(setOf(0), unread(bob).values.toSet())
+    }
+
+    /**
+     * A notice from [n] written [daysAgo], signed as the real thing. The signature has to be
+     * genuine or a peer would drop it as forgery and the test would pass for the wrong reason.
+     */
+    private suspend fun oldNotice(n: Node, daysAgo: Long, text: String): MeshRecord {
+        val id = CryptoBox.hex(CryptoBox.randomBytes(16))
+        val created = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(daysAgo)
+        val expires = created + TimeUnit.DAYS.toMillis(30)
+        val body = Rooms.body(Rooms.GENERAL, text).toByteArray()
+        val r = MeshRecord(
+            id, MeshRecord.BROADCAST, n.id, created, expires, MeshRecord.KIND_NOTICE, body,
+            n.mailbox.me.sign(
+                Wire.canonicalBytes(id, MeshRecord.BROADCAST, n.id, created, expires, MeshRecord.KIND_NOTICE, body)
+            ),
+            origin = MeshRecord.ORIGIN_SELF, verified = true, text = String(body),
+        )
+        n.store.records.insertIfNew(r)
+        return r
+    }
+
+    @Test
+    fun `a phone that has just joined is sent no notice written before it`() = runBlocking<Unit> {
+        val ann = Node("ann")
+        val old = oldNotice(ann, 3, "water on Tuesday")
+        ann.mailbox.announce()
+
+        val bob = Node("bob")
+        bob.mailbox.announce() // a new phone, starting up for the first time
+        assertTrue(bob.settings.joinedAt > 1L)
+        val fresh = ann.mailbox.postNotice("water again today")
+        meet(ann, bob)
+        assertFalse(bob.holds(old.id), "written before bob was there to care about it")
+        assertTrue(bob.holds(fresh.id))
+        assertEquals(1, bob.mailbox.notices().first().size)
+
+        // A hub takes the history whatever its own age: it serves the board to everyone, including
+        // people with no app, so a new one fills up from the mesh rather than starting blank.
+        val east = Node("east", hub = true)
+        east.mailbox.announce()
+        meet(ann, east)
+        assertTrue(east.holds(old.id))
+
+        // An install that already holds something joined before this version. Taking its board
+        // away on an update would be no kindness, nor would withholding what is still on its way.
+        val carol = Node("carol")
+        carol.mailbox.postNotice("mine, from before the update")
+        carol.mailbox.announce()
+        assertEquals(1L, carol.settings.joinedAt)
+        meet(ann, carol)
+        assertTrue(carol.holds(old.id))
+
+        // Notices only. A key announcement is reused rather than reissued, so it is nearly always
+        // older than the newcomer, and without it nothing that person signs can be verified.
+        val keyreg = ann.store.records.ownOfKind(ann.id, MeshRecord.KIND_KEYREG, 0).single()
+        val offered = ann.store.records.idsForPeer(bob.id, System.currentTimeMillis(), Long.MAX_VALUE)
+        assertTrue(keyreg.id in offered, "the key still goes")
+        assertTrue(
+            offered.none { ann.store.records.byId(it)?.kind == MeshRecord.KIND_NOTICE },
+            "and not one notice, however short the peer's history",
+        )
     }
 
     @Test

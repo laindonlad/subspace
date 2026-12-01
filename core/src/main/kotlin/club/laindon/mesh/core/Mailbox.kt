@@ -189,10 +189,37 @@ class Mailbox(
 
     /** Everything this device should have announced, brought up to date. Cheap when it already is. */
     suspend fun announce() {
+        stampJoined()
         publishKeyReg()
         publishHub()
         publishHomeHub()
     }
+
+    /**
+     * When this device joined the mesh, which is what [boardSince] is reckoned from. Stamped once.
+     *
+     * Only on a device holding nothing, which is a new install: the case this is for. An install
+     * that already holds records joined before this version, and taking its board away on an
+     * update would be no kindness, nor would withholding the notices still on their way to it. The
+     * epoch stands for "joined before anything can have been written", which is the old behaviour,
+     * and it stops the check being repeated at every sweep.
+     */
+    private suspend fun stampJoined() {
+        if (prefs.joinedAt != 0L) return
+        val now = System.currentTimeMillis()
+        prefs.joinedAt = if (records.heldIds(now, 1).isEmpty()) now else 1L
+    }
+
+    /**
+     * The oldest notice this device wants, which every hello says. Joining the mesh should not mean
+     * a month of other people's board arriving at once: one buzz per notice, every room showing
+     * unread, and nothing of it written since this person was there to care about it.
+     *
+     * A hub asks for everything, whatever its own age: it is the mailbox of record and it serves
+     * the board on its web page to people who have no app at all, so a new hub fills up from the
+     * mesh rather than starting blank. Same reason `noticesNow` ignores the owner's own deletions.
+     */
+    val boardSince: Long get() = if (prefs.isHub) 0L else prefs.joinedAt
 
     // ---- copies ---------------------------------------------------------
 
@@ -654,20 +681,23 @@ class Mailbox(
      * mail, the public records, receipts for things it holds, and a limited courier load.
      *
      * @param carry destinations the peer says it is nearer to than we are, with its band for each.
+     * @param since the peer's noticeboard cut-off, from its hello: no notice written before it.
+     *   Zero is no cut-off. See [boardSince] for the one this device asks for.
      */
     suspend fun loadFor(
         peer: String,
         peerIsHub: Boolean,
         peerHas: Held,
         carry: Map<String, Int>,
+        since: Long,
     ): Load {
         val now = System.currentTimeMillis()
         if (peerIsHub) {
-            return Load(fetch(records.idsForHub(mailboxId, now).filter { it !in peerHas }.take(MEETING_LIMIT)), emptyMap())
+            return Load(fetch(records.idsForHub(mailboxId, now, since).filter { it !in peerHas }.take(MEETING_LIMIT)), emptyMap())
         }
         val copies = courierLoad(peer, peerHas, carry, now)
         val wanted = LinkedHashSet<String>()
-        wanted += records.idsForPeer(peer, now).filter { it !in peerHas }
+        wanted += records.idsForPeer(peer, now, since).filter { it !in peerHas }
         wanted += records.receiptRefs(now).filter { it.id !in peerHas && it.ref?.let { ref -> ref in peerHas } == true }.map { it.id }
         // Public records must not crowd out the mail, however many announcements there are.
         val base = wanted.filter { it !in copies }.take(MEETING_LIMIT - copies.size)

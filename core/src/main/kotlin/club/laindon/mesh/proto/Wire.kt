@@ -205,7 +205,7 @@ object Wire {
     /** "I am mailbox X, here are my keys, and here is proof I hold the secret." */
     fun hello(
         mailbox: String, signPublic: ByteArray, boxPublic: ByteArray,
-        isHub: Boolean, nonce: ByteArray, sig: ByteArray,
+        isHub: Boolean, nonce: ByteArray, sig: ByteArray, since: Long,
     ): ByteArray = JSONObject().apply {
         put("t", T_HELLO)
         put("p", PROTOCOL)
@@ -216,7 +216,18 @@ object Wire {
         put("mode", if (isHub) "hub" else "personal")
         put("nonce", CryptoBox.b64(nonce))
         put("sig", CryptoBox.b64(sig))
+        if (since > 0) put("since", since)
     }.toString().toByteArray()
+
+    /**
+     * The noticeboard cut-off a peer asked for: send it no notice written before this.
+     *
+     * Outside the signature, and it does not need to be inside one. It decides nothing but which
+     * of our own public notices we bother to offer, so the only person a lie about it can cost
+     * anything is the peer that told it. Absent, which is what an older node sends, means no
+     * cut-off: the whole board, exactly as before.
+     */
+    fun sinceFrom(json: JSONObject): Long = json.optLong("since", 0L).coerceAtLeast(0L)
 
     fun helloBytes(mailbox: String, nonce: ByteArray): ByteArray =
         ("hello/1\n" + mailbox + "\n" + CryptoBox.b64(nonce)).toByteArray(Charsets.UTF_8)

@@ -336,26 +336,28 @@ class SqliteStore(databaseFile: File) {
                 now,
             ) }
 
-        override suspend fun idsForPeer(peer: String, now: Long): List<String> = read {
+        override suspend fun idsForPeer(peer: String, now: Long, since: Long): List<String> = read {
             query(
                 """SELECT id FROM records
                WHERE expires > ?
                  AND (to_mb = ? OR kind IN ('notice', 'keyreg', 'hub'))
                  AND (kind NOT IN ('mail', 'homehub') OR LENGTH(body) > 1)
+                 AND (kind <> 'notice' OR created >= ?)
                ORDER BY CASE WHEN to_mb = ? THEN 0 WHEN kind = 'keyreg' THEN 2 ELSE 1 END,
                  created DESC""",
-                now, peer, peer,
+                now, peer, since, peer,
             ) { it.strings() }
         }
 
-        override suspend fun idsForHub(me: String, now: Long): List<String> = read {
+        override suspend fun idsForHub(me: String, now: Long, since: Long): List<String> = read {
             query(
                 """SELECT id FROM records
                WHERE expires > ?
                  AND (kind NOT IN ('mail', 'homehub')
                    OR (LENGTH(body) > 1 AND deliveredAt IS NULL AND to_mb <> ?))
+                 AND (kind <> 'notice' OR created >= ?)
                ORDER BY CASE WHEN kind = 'keyreg' THEN 1 ELSE 0 END, created DESC""",
-                now, me,
+                now, me, since,
             ) { it.strings() }
         }
 

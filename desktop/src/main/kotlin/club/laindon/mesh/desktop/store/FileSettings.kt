@@ -137,6 +137,10 @@ class FileSettings(file: File) : PropertyFile(file, "Subspace node settings"), S
         get() = string(K_ROOMS, "")
         set(v) = set(K_ROOMS, v)
 
+    override var joinedAt: Long
+        get() = long(K_JOINED, 0L)
+        set(v) = set(K_JOINED, v.toString())
+
     // ---- desktop only ---------------------------------------------------
 
     /** Find and call phones over Bluetooth Low Energy, with no pairing. The reason this node exists. */
@@ -191,6 +195,7 @@ class FileSettings(file: File) : PropertyFile(file, "Subspace node settings"), S
         const val K_HOME_HUB_AT = "home.hub.at"
         const val K_BLOCKED_AT = "blocked.at"
         const val K_ROOMS = "rooms"
+        const val K_JOINED = "joined.at"
         const val K_BLE = "bluetooth.le"
         const val K_BT = "bluetooth"
         const val K_BT_FILTER = "bluetooth.phones.only"

@@ -188,7 +188,9 @@ same script on both sides (there is no client and no server in a cluster):
 
 1. **hello** — mailbox ID, both public keys, a nonce and a signature. The mailbox ID is the hash
    of the two keys, so the address proves its own keys with no directory and no club signature.
-   A verified hello is itself a key announcement and becomes a contact.
+   A verified hello is itself a key announcement and becomes a contact. It also carries `since`,
+   the oldest notice this device wants (`Mailbox.boardSince`); absent, as from an older node,
+   means no cut-off.
 2. **have** — what we already hold, so nothing is sent twice: a `HeldFilter`, 2 bytes an id. A peer
    below `v` 3 gets ids instead, in pages of 800, all but the last marked `more`.
 3. **prog** — part delivery: how near home a copy of something both hold has got.
@@ -271,6 +273,13 @@ outbound record delivered and dropping any courier copy.
   always show `Rooms.read(r).text`, never `r.text`. Rooms are sorted out after the query, hence the high
   `Mailbox.BOARD_LIMIT`. Rooms someone adds are a local setting; nobody is told until a notice is in one.
   `readAt` on a notice is local and set when its room is seen; your own start read, web posts do not.
+- **A device is sent no notice written before it joined.** `Settings.joinedAt` is stamped by
+  `announce()` on first run, and only on a device holding nothing, so an install that predates the
+  setting keeps its board and the notices still reaching it. The hello declares it and
+  `idsForPeer` / `idsForHub` apply it to `notice` alone: a `keyreg` is reused rather than reissued,
+  so it is nearly always older than a newcomer, and without it nothing that person signs verifies.
+  A hub declares zero and so backfills — it serves the board on its web page to people with no app.
+  Unsigned, because the only person a lie about it can cost anything is the peer that told it.
 - **Blocking is about what the owner reads, never what the device carries.** It filters the inbox
   and own board (not the hub web page), and drops new mail *to us* with a stub and **no receipt**:
   someone blocked learns nothing. The `blocked` table is by address, since a sender need not be a

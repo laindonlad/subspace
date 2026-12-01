@@ -61,6 +61,10 @@ here. Always build on the same PC, for the signing reason above:
   post in it, or add your own. A notice carries its room's name as the first line of its text
   (`Room: First aid`), so a room needs no setting up anywhere else: others see it when the first
   notice in it arrives. Rooms only sort the board; every room is public.
+- **A new phone starts with today's board, not last month's.** Notices written before a phone joined
+  are not sent to it, so a first meeting does not arrive as a month of other people's history with a
+  buzz for every line of it. A hub still takes everything: it is the board the people with no app
+  read, on its web page.
 - **Replies.** **Reply** on a message writes back to whoever sent it, starting with a line of what they
   said. **Reply** on a notice starts a thread under it, in public, up to four levels deep.
 - **The picture at the top is live.** The ringed dot is this device, amber for a hub, and one link lights

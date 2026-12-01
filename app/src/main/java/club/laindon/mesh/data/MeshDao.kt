@@ -75,19 +75,21 @@ interface RecordDao : RecordStore {
            WHERE expires > :now
              AND (to_mb = :peer OR kind IN ('notice', 'keyreg', 'hub'))
              AND (kind NOT IN ('mail', 'homehub') OR LENGTH(body) > 1)
+             AND (kind <> 'notice' OR created >= :since)
            ORDER BY CASE WHEN to_mb = :peer THEN 0 WHEN kind = 'keyreg' THEN 2 ELSE 1 END,
              created DESC"""
     )
-    override suspend fun idsForPeer(peer: String, now: Long): List<String>
+    override suspend fun idsForPeer(peer: String, now: Long, since: Long): List<String>
 
     @Query(
         """SELECT id FROM records
            WHERE expires > :now
              AND (kind NOT IN ('mail', 'homehub')
                OR (LENGTH(body) > 1 AND deliveredAt IS NULL AND to_mb <> :me))
+             AND (kind <> 'notice' OR created >= :since)
            ORDER BY CASE WHEN kind = 'keyreg' THEN 1 ELSE 0 END, created DESC"""
     )
-    override suspend fun idsForHub(me: String, now: Long): List<String>
+    override suspend fun idsForHub(me: String, now: Long, since: Long): List<String>
 
     @Query(
         "SELECT id, ref FROM records WHERE kind = 'receipt' AND expires > :now"

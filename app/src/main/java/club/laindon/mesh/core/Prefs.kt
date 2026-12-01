@@ -70,6 +70,10 @@ class Prefs(context: Context) : Settings {
         get() = p.getString(K_ROOMS, "") ?: ""
         set(v) = p.edit().putString(K_ROOMS, v).apply()
 
+    override var joinedAt: Long
+        get() = p.getLong(K_JOINED, 0L)
+        set(v) = p.edit().putLong(K_JOINED, v).apply()
+
     /**
      * Whether this phone lets a PC hub find and call it.
      *
@@ -93,6 +97,7 @@ class Prefs(context: Context) : Settings {
         const val K_HOME_HUB_AT = "home_hub_at"
         const val K_BLOCKED_AT = "blocked_at"
         const val K_ROOMS = "rooms"
+        const val K_JOINED = "joined_at"
         const val K_BT_LINK = "bluetooth_link"
     }
 }

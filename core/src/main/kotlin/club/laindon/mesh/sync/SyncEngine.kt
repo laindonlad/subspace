@@ -23,6 +23,8 @@ import java.util.concurrent.ConcurrentHashMap
  *
  *   1. hello  - "I am mailbox X, here are my keys, signed." Keys are self-proving: the mailbox ID
  *               is the hash of them, so a stranger's address can be checked without a directory.
+ *               It also says the oldest notice this device wants, so joining the mesh does not
+ *               mean a month of other people's board.
  *   2. have   - what we already hold, as a filter, so nothing is sent twice. A peer too old for that
  *               gets the ids, in as many pages as it takes.
  *   3. prog   - part delivery: how near home a copy of something we both hold has got.
@@ -53,6 +55,8 @@ class SyncEngine(
         var peerMailbox: String? = null
         var peerIsHub: Boolean = peer.isHub
         var revision = 1
+        /** The peer's noticeboard cut-off, from its hello. Zero, as an older one sends, is none. */
+        var peerSince = 0L
         var peerNonce = ByteArray(0)
         val listed = HashSet<String>()
         var theirs: Held = Held { it in listed }
@@ -97,6 +101,7 @@ class SyncEngine(
                 isHub = iAmHub,
                 nonce = session.nonce,
                 sig = me.sign(Wire.helloBytes(me.mailboxId, session.nonce)),
+                since = mailbox.boardSince,
             ),
         )
 
@@ -196,6 +201,7 @@ class SyncEngine(
         s.peerMailbox = claimed
         s.peerIsHub = json.optString("mode") == "hub"
         s.revision = json.optInt("v", 1)
+        s.peerSince = Wire.sinceFrom(json)
 
         // A verified hello is itself a key announcement, so the next message to this person
         // can be sealed without ever scanning a QR code.
@@ -252,7 +258,7 @@ class SyncEngine(
     private suspend fun sendLoad(s: Session, carry: Map<String, Int>) {
         val peerMailbox = s.peerMailbox ?: return
         if (s.load != null) return
-        val load = mailbox.loadFor(peerMailbox, s.peerIsHub, s.theirs, carry)
+        val load = mailbox.loadFor(peerMailbox, s.peerIsHub, s.theirs, carry, s.peerSince)
         s.load = load
         for (r in load.records) {
             transport.send(s.peer.id, Wire.rec(r))

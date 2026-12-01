@@ -47,11 +47,16 @@ interface RecordStore {
     // Ids only, and no limit: what the peer already holds has to be taken out before any limit is
     // applied, or the same first few hide everything behind them for ever.
 
+    // [since] is the peer's noticeboard cut-off: no notice written before it, so joining the mesh
+    // does not mean a month of other people's board. Zero is no cut-off. It applies to notices
+    // alone — a `keyreg` or `hub` announcement is reused rather than reissued, so it is usually
+    // older than the peer, and withholding a key would stop that person's signatures verifying.
+
     /** Mail addressed to this peer, then anything everyone should have. */
-    suspend fun idsForPeer(peer: String, now: Long): List<String>
+    suspend fun idsForPeer(peer: String, now: Long, since: Long): List<String>
 
     /** Hubs take everything undelivered: they are the mailboxes of record. Not [me]'s own inbox. */
-    suspend fun idsForHub(me: String, now: Long): List<String>
+    suspend fun idsForHub(me: String, now: Long, since: Long): List<String>
 
     /** Every live receipt: of use to anyone holding the record it is about. */
     suspend fun receiptRefs(now: Long): List<ReceiptRef>
