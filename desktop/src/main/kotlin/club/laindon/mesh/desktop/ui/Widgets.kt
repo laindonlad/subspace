@@ -495,6 +495,7 @@ internal class Pill(
     filled: Boolean = false,
     icon: Art.Icon? = null,
     private val quiet: Boolean = false,
+    private val tint: Color = Palette.PRIMARY,
     action: () -> Unit,
 ) : JButton(text) {
 
@@ -559,7 +560,7 @@ internal class Pill(
         g2.color = when {
             !on -> Palette.MUTED
             filled -> Palette.ON_PRIMARY
-            else -> Palette.PRIMARY
+            else -> tint
         }
         val m = g2.fontMetrics
         val x = (width - m.stringWidth(text) - lead) / 2

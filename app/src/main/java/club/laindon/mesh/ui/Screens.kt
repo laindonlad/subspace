@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -28,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -61,6 +61,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -1242,22 +1243,21 @@ private fun StatusStrip(vm: MeshViewModel) {
                     )
                 }
             }
-            // On the rooftops, clear of the mesh and the words. A finger gets 48dp, more than is drawn.
-            Surface(
-                onClick = { vm.about = true },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 10.dp),
-                shape = CircleShape,
-                color = rgb(Art.MINT),
-                contentColor = rgb(Art.INK),
+            // Small and plain, down on the rooftops. A finger gets 48dp, more than is drawn.
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable(role = Role.Button) { vm.about = true }
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .padding(end = 12.dp, bottom = 5.dp),
+                contentAlignment = Alignment.BottomEnd,
             ) {
-                Row(
-                    Modifier.padding(start = 8.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Glyph(Art.INFO, size = 16.dp, tint = rgb(Art.INK))
-                    Spacer(Modifier.width(5.dp))
-                    Text(About.BUTTON, style = MaterialTheme.typography.labelLarge)
-                }
+                Text(
+                    About.BUTTON,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = rgb(Art.SNOW).copy(alpha = .7f),
+                )
             }
         }
         Text(

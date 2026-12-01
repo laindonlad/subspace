@@ -20,6 +20,7 @@ import club.laindon.mesh.desktop.ui.WrapText
 import club.laindon.mesh.desktop.ui.WriteScreen
 import club.laindon.mesh.desktop.ui.appIcons
 import club.laindon.mesh.desktop.ui.column
+import club.laindon.mesh.desktop.ui.faded
 import club.laindon.mesh.desktop.ui.iconRow
 import club.laindon.mesh.desktop.ui.label
 import club.laindon.mesh.desktop.ui.note
@@ -27,6 +28,7 @@ import club.laindon.mesh.desktop.ui.onDoubleClick
 import club.laindon.mesh.desktop.ui.pad
 import java.awt.BorderLayout
 import java.awt.CardLayout
+import java.awt.Color
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 import java.awt.GridLayout
@@ -133,15 +135,17 @@ class NodeWindow(
     }
 
     private fun statusStrip(): JComponent {
-        scene.border = pad(14, 18, 8, 12)
+        scene.border = pad(14, 18, 2, 6)
         val logo = Logo(44).apply { toolTipText = "Double-click: " + About.TITLE }
         onDoubleClick(logo) { openAbout() }
         scene.add(iconRow(logo, column(0, label("Subspace", Type.BRAND, Palette.TEXT), mode, linked)))
-        // On the rooftops, clear of the mesh and the words.
+        // Small and plain, down on the rooftops.
         scene.add(JPanel(BorderLayout()).apply {
             isOpaque = false
-            border = pad(4, 0, 0, 0)
-            add(Pill(About.BUTTON, filled = true, icon = Art.INFO, quiet = true) { openAbout() }, BorderLayout.EAST)
+            border = pad(14, 0, 0, 0)
+            val about = Pill(About.BUTTON, quiet = true, tint = Color(Art.SNOW).faded(.7f)) { openAbout() }
+            about.font = Type.LABEL
+            add(about, BorderLayout.EAST)
         })
         status.border = pad(6, 4, 0, 4)
         return JPanel(VStack()).apply {
