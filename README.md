@@ -130,10 +130,14 @@ in the same folder, which is the desktop equivalent of the `adb logcat` line abo
 ## First run on a test phone
 
 1. **Accept the permissions prompt.** Bluetooth scan/advertise/connect on Android 12+, nearby
-   Wi-Fi devices and notifications on 13+, and location on Android 12 and older because scanning
-   used to imply it. The app never asks where the phone is. Nearby Connections will not work with any of these missing.
-2. **Turn Bluetooth and Wi-Fi on**, and location too on Android 12 and older. Nothing touches the
-   internet.
+   Wi-Fi devices and notifications on 13+. Nearby Connections will not work with any of these
+   missing. Android 13 and newer are never asked for location at all. On Android 12 and older a
+   Bluetooth scan still counts as location, so a device that cannot scan without it — any phone
+   using Nearby, and a Fire tablet or de-Googled ROM scanning for itself — is asked separately, on
+   the Me tab, with the reason next to the button. Refusing costs that device the ability to find
+   others; a PC hub can still collect from it. The app never asks where the phone is.
+2. **Turn Bluetooth and Wi-Fi on**, and location too on Android 12 and older if you granted it
+   above, since the scan needs the system switch as well. Nothing touches the internet.
 3. **Me tab → Battery settings → unrestricted.** On Samsung and Xiaomi also do it in their own
    battery screens; see dontkillmyapp.com. Without this the service dies overnight, which is
    itself one of the things the test plan measures.

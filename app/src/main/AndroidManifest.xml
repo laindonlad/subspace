@@ -30,7 +30,9 @@
         tools:targetApi="tiramisu" />
 
     <!-- Android 12 and older only, where the system counts scanning for phones, and starting the
-         hub's hotspot, as location. The app never asks where the phone is. -->
+         hub's hotspot, as location. The app never asks where the phone is. It is not asked for at
+         first run and not on every old device: only where a scan would otherwise find nothing, and
+         with the reason on the Me screen. See MainActivity.locationNeeded(). -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="32" />
 

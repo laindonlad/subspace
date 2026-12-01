@@ -39,6 +39,7 @@ import club.laindon.mesh.art.Art
 import club.laindon.mesh.core.Prefs
 import club.laindon.mesh.service.MeshService
 import club.laindon.mesh.service.MeshState
+import club.laindon.mesh.transport.NearbyTransport
 import club.laindon.mesh.util.MeshLog
 import com.journeyapps.barcodescanner.ScanContract
 
@@ -47,8 +48,21 @@ class MainActivity : ComponentActivity() {
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             askingPermissions = false
+            locationWanted = locationNeeded() && missingLocation().isNotEmpty()
             startMeshIfWanted()
         }
+
+    /**
+     * Location is asked for on its own, never in the first-run block, and only on a device where
+     * a scan would otherwise find nothing. See [locationNeeded].
+     */
+    private val locationLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            locationWanted = locationNeeded() && missingLocation().isNotEmpty()
+        }
+
+    /** Drives the one explained prompt on the Me screen, so granting it makes the prompt go. */
+    private var locationWanted by mutableStateOf(false)
 
     private val vm: MeshViewModel by viewModels()
 
@@ -68,8 +82,10 @@ class MainActivity : ComponentActivity() {
                 MeshRoot(
                     vm = vm,
                     onScan = { scanLauncher.launch(ScanActivity.options()) },
-                    onRequestPermissions = { permissionLauncher.launch(missingPermissions()) },
+                    onRequestPermissions = { permissionLauncher.launch(permissionsToAsk()) },
                     onBatterySettings = { openBatterySettings() },
+                    locationWanted = locationWanted,
+                    onRequestLocation = { locationLauncher.launch(missingLocation()) },
                 )
             }
         }
@@ -81,6 +97,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        locationWanted = locationNeeded() && missingLocation().isNotEmpty()
         startMeshIfWanted()
     }
 
@@ -97,17 +114,15 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Nearby needs different permissions on every Android generation: Bluetooth runtime
-     * permissions from 12, Wi-Fi neighbour awareness from 13, and plain location before that
-     * because scanning used to imply it. The app never asks where the phone is.
+     * permissions from 12, Wi-Fi neighbour awareness from 13, and notifications from 13.
+     *
+     * **Location is deliberately not in here.** On an old Android a scan does need it, but asking
+     * for it in the first-run block put "allow location" in front of someone who had just been
+     * told the app never asks where they are, which is the fastest way to lose their trust. It is
+     * asked for on its own, where the Me screen can explain it, and only on the devices that
+     * cannot scan without it. The app never asks where the phone is either way.
      */
     private fun requiredPermissions(): List<String> = buildList {
-        // Location is asked for on every old Android, whether Nearby is there or not: without
-        // Play services the app scans for itself (BleCallerTransport), and before Android 12 a
-        // BLE scan counts as finding out where the phone is and reports nothing without it.
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
-            add(Manifest.permission.ACCESS_FINE_LOCATION)
-            add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             add(Manifest.permission.BLUETOOTH_SCAN)
             add(Manifest.permission.BLUETOOTH_ADVERTISE)
@@ -122,6 +137,43 @@ class MainActivity : ComponentActivity() {
     private fun missingPermissions(): Array<String> = requiredPermissions()
         .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         .toTypedArray()
+
+    /**
+     * Whether a location permission would buy this device anything, which is the only reason to
+     * put the question to anybody.
+     *
+     *  - **Android 13 and newer: never.** `NEARBY_WIFI_DEVICES` and `BLUETOOTH_SCAN` carry
+     *    `neverForLocation`, and the manifest caps both location entries at API 32, so the
+     *    permissions are not in the installed package and could not be granted if we asked.
+     *  - **Android 12 and older with Play services:** Nearby Connections documents fine location
+     *    as required up to API 32, and does nothing without it.
+     *  - **Android 12 itself, with no Play services:** not needed. `BleCallerTransport` scans
+     *    under `BLUETOOTH_SCAN` with `neverForLocation`, so such a device is never asked — which
+     *    is the case the old blanket rule got wrong.
+     *  - **Android 11 and older:** needed either way, because below API 31 the BLE scan API
+     *    itself reports nothing without it. That is the Fire tablet.
+     */
+    private fun locationNeeded(): Boolean = when {
+        Build.VERSION.SDK_INT > Build.VERSION_CODES.S_V2 -> false
+        NearbyTransport.isAvailable(this) -> true
+        else -> Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+    }
+
+    /**
+     * Fine only: granting it covers coarse, and coarse on its own is not enough for a BLE scan
+     * from API 29. The manifest still declares coarse, which is what Nearby asks for below that.
+     */
+    private fun missingLocation(): Array<String> = listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        .toTypedArray()
+
+    /**
+     * What the Permissions button on the Me screen asks for: the standard set, and location too
+     * where it is needed, since pressing a button marked Permissions is asking to be asked. On an
+     * old device the standard set is empty, so without this the button would do nothing at all.
+     */
+    private fun permissionsToAsk(): Array<String> =
+        if (locationNeeded()) missingPermissions() + missingLocation() else missingPermissions()
 
     /**
      * Sends the user to the battery screen rather than firing
@@ -146,6 +198,8 @@ private fun MeshRoot(
     onScan: () -> Unit,
     onRequestPermissions: () -> Unit,
     onBatterySettings: () -> Unit,
+    locationWanted: Boolean,
+    onRequestLocation: () -> Unit,
 ) {
     var tab by remember { mutableStateOf(Tab.INBOX) }
     val snackbar = remember { SnackbarHostState() }
@@ -203,6 +257,8 @@ private fun MeshRoot(
                 onHotspot = { context, on -> MeshService.hotspot(context, on) },
                 onRequestPermissions = onRequestPermissions,
                 onBatterySettings = onBatterySettings,
+                locationWanted = locationWanted,
+                onRequestLocation = onRequestLocation,
             )
         }
     }

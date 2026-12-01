@@ -590,6 +590,8 @@ fun MeScreen(
     onHotspot: (Context, Boolean) -> Unit,
     onRequestPermissions: () -> Unit,
     onBatterySettings: () -> Unit,
+    locationWanted: Boolean = false,
+    onRequestLocation: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val running by MeshState.running.collectAsStateWithLifecycle()
@@ -752,6 +754,37 @@ fun MeScreen(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 8.dp),
             )
+        }
+
+        // Only on the old devices that genuinely cannot scan without it, and never at first run:
+        // see MainActivity.locationNeeded. Everywhere else this is not even asked.
+        if (locationWanted) {
+            item {
+                HorizontalDivider(Modifier.padding(vertical = 16.dp))
+                Section(Art.SEARCH, "Finding other devices")
+                Text(
+                    "Finding other devices means scanning, and Android 12 and older count a " +
+                        "Bluetooth scan as working out where you are. So the scan finds nothing " +
+                        "here until the location permission is granted, with location switched " +
+                        "on in Android's settings. Newer Android needs none of this.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                Text(
+                    "Nothing here asks where this device is, and no position is measured, stored " +
+                        "or sent. Without it the mesh still runs: a PC hub can collect from this " +
+                        "device and it still answers anyone who calls it. It just cannot find " +
+                        "anybody by itself.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                OutlinedButton(
+                    onClick = onRequestLocation,
+                    modifier = Modifier.padding(top = 8.dp),
+                ) { Labelled(Art.SEARCH, "Allow scanning") }
+            }
         }
 
         item {
