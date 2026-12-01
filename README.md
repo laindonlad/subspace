@@ -13,7 +13,7 @@ hand to residents — see [What is not done yet](#what-is-not-done-yet).
 
 | For | File | What you need |
 | --- | --- | --- |
-| **Android phone** | [**subspace-android.apk**](https://github.com/laindonlad/subspace-downloads/raw/main/subspace-android.apk) | Android 7 or newer, with Google Play services |
+| **Android phone** | [**subspace-android.apk**](https://github.com/laindonlad/subspace-downloads/raw/main/subspace-android.apk) | Android 7 or newer, with Google Play services (not an Amazon Fire tablet — see [First run](#first-run-on-a-test-phone)) |
 | **Windows PC** | [**subspace-windows.zip**](https://github.com/laindonlad/subspace-downloads/raw/main/subspace-windows.zip) | 64-bit Windows 10 version 2004 or newer, and Java 17 or newer |
 
 - **Phone:** open the APK on the phone and allow the install when Android asks. Then follow
@@ -149,8 +149,13 @@ in the same folder, which is the desktop equivalent of the `adb logcat` line abo
    time you scan and used for nothing else. Without a camera, type the `subspace:1:...` line under
    their QR code into the box.
 
-Google Play services is required (it is what provides Nearby). Huawei phones without it, and
-de-Googled ROMs, will not work until there is a raw BLE transport.
+Google Play services is required (it is what provides Nearby). **Amazon Fire tablets, Huawei phones
+without it and de-Googled ROMs cannot find other phones**, and say so on the Mesh tab rather than
+retrying for ever; the error from a build before this was checked is
+`Nearby Connections API is not available`. They can still be reached by a **PC hub**, which does the
+calling over Bluetooth LE, so a Fire tablet works as a personal mailbox beside a PC but not as a
+hop between people. Phone-to-phone on those devices waits on a raw BLE transport that scans as
+well as advertises — see [What is not done yet](#what-is-not-done-yet).
 
 ## Setting up a hub phone
 
@@ -332,6 +337,11 @@ lets two phones that have never met exchange mail at all.
 - **Secret keys are in app-private storage**, not the Android Keystore. Fine for a field test,
   not for real messages. Marked `TODO` in `crypto/Identity.kt`.
 - **No QR scanning on the PC**, which takes a pasted contact code. Phones can scan.
+- **Phones only answer over Bluetooth LE, never call.** `BleGattTransport` advertises and the PC
+  dials, which is what keeps the work on the mains-powered end. The cost is that a device without
+  Google Play services — an Amazon Fire tablet, a de-Googled ROM — has no way to reach another
+  phone, because Nearby is the only transport that calls. A BLE central role on the phone would
+  fix that and is also what an iOS or ESP32 node will need.
 - **Unverified senders are stored, not refused.** A courier has to carry mail from strangers, so
   a record whose sender is unknown is kept and shown as "sender not verified" instead of dropped.
   Once a key arrives the signature is checkable, but the stored record is not re-verified.

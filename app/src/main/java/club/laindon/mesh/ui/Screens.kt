@@ -725,8 +725,14 @@ fun MeScreen(
                 Column(Modifier.weight(1f)) {
                     Section(Art.BLUETOOTH, "Answer a PC hub")
                     Text(
-                        "Lets a PC or mini-PC hub find this phone over Bluetooth, with no pairing. " +
-                            "Phone-to-phone does not need it — a PC cannot be seen any other way.",
+                        if (vm.canFindPhones) {
+                            "Lets a PC or mini-PC hub find this phone over Bluetooth, with no pairing. " +
+                                "Phone-to-phone does not need it — a PC cannot be seen any other way."
+                        } else {
+                            "Lets a PC or mini-PC hub find this device over Bluetooth, with no pairing. " +
+                                "This device has no Google Play services, so a PC hub is the only thing " +
+                                "that can reach it. Leave this on."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

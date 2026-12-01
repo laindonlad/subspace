@@ -17,14 +17,14 @@ Two documents hold the context the code cannot:
 - `README.md` — build and install steps, the field-test procedure, and the honest list of what is
   not implemented yet.
 
-Status: a **test build** for a 4–6 phone trial, plus a PC node for a hub. All
-three modules compile and lint passes, but nothing has been field-tested. The mesh has tests, in
-`desktop/src/test`, because `:desktop` has a real store to run it on.
+Status: a **test build** for a 4–6 phone trial, plus a PC node for a hub. All four
+modules compile and lint passes, but nothing has been field-tested. The mesh has tests, in
+`desktop/src/test`, because `:desktop` has a real store to run it on, and in `sim/src/test`.
 
 ## Commands
 
-Requires JDK 17 or 21 (`JAVA_HOME` if the one on `PATH` differs). Java 8 is too old, and Gradle 8.9
-does not run on Java newer than 22.
+Requires JDK 17 or newer (`JAVA_HOME` if the one on `PATH` differs). Java 8 is too old: Gradle
+9.7.1 takes 17 as its minimum. Last built here with JDK 21.
 
 ```powershell
 ./gradlew assembleDebug          # APK at app/build/outputs/apk/debug/app-debug.apk
@@ -48,8 +48,8 @@ adb logcat -s NearbyTransport:V BleGatt:V SyncEngine:V Mailbox:V MeshService:V
 
 The Gradle wrapper is committed. `local.properties` (the SDK path) is not.
 
-Versions are pinned in the root `build.gradle.kts`: AGP 8.6.1, Gradle 8.9, Kotlin 2.0.20,
-KSP 2.0.20-1.0.25, compileSdk 35, minSdk 24. Core library desugaring is on in `:app` because `:core`
+Versions are pinned in the root `build.gradle.kts`: AGP 8.6.1, Kotlin 2.0.20, KSP 2.0.20-1.0.25,
+compileSdk 35, minSdk 24. Gradle is 9.7.1, in `gradle/wrapper/gradle-wrapper.properties`. Core library desugaring is on in `:app` because `:core`
 uses `java.util.Base64`, which Android only has from API 26.
 
 ## Saving and publishing
@@ -65,9 +65,9 @@ Standing instructions from the user, so there is no need to ask each time:
 
 ## Architecture
 
-Three Gradle modules. `:core` is plain Kotlin/JVM and **must not import `android.*`** — that
-restriction is what lets the phone and the PC run one copy of the mesh instead of two that have
-to be kept in agreement.
+Four Gradle modules, three of them shipped. `:core` is plain Kotlin/JVM and **must not import
+`android.*`** — that restriction is what lets the phone and the PC run one copy of the mesh
+instead of two that have to be kept in agreement.
 
 ```
 :core        the mesh. No Android, no platform.
@@ -289,8 +289,13 @@ not inline.
 - **Nearby needs different permissions on every Android generation**, and silently does nothing
   if any are missing: Bluetooth scan/advertise/connect from API 31, `NEARBY_WIFI_DEVICES` and
   notifications from 33, plain location up to 32 only. See `MainActivity.requiredPermissions()`.
-- **Google Play services is required.** Huawei phones without it and de-Googled ROMs are excluded
-  until there is a raw BLE transport.
+- **Google Play services is required for phone-to-phone.** Amazon Fire tablets, Huawei phones
+  without it and de-Googled ROMs get `Nearby Connections API is not available`, so
+  `NearbyTransport.isAvailable` leaves that transport out altogether rather than retrying for ever,
+  `MeshService` says what is left, and the location and scan permissions are not asked for. Such a
+  device still advertises over BLE, so a **PC hub can collect it**; it cannot reach another phone,
+  because Nearby is the only transport that calls. A BLE central role on the phone is the fix, and
+  is what iOS and ESP32 nodes will need too.
 - **Brands kill background services.** Samsung and Xiaomi need their own battery screens, not
   just Android's. dontkillmyapp.com has the per-brand steps. `MainActivity` and `BootReceiver`
   start the service unless the user has pressed Stop (`serviceEnabled`, on by default).

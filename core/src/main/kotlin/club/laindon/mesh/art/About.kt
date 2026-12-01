@@ -41,7 +41,8 @@ object About {
             Art.PHONE, "What it runs on",
             "Any Android device with Bluetooth should be able to run the app, if it has Android 7 or " +
                 "newer and Google Play services. Android 12 and older also need location turned on to " +
-                "find other phones.",
+                "find other phones. A device without Play services, such as an Amazon Fire tablet, " +
+                "can hold a mailbox and be collected by a PC hub, but cannot find other phones.",
         ),
         Part(
             Art.HUB, "With a PC",

@@ -9,6 +9,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
@@ -318,6 +320,24 @@ class NearbyTransport(context: Context) : Transport {
 
     companion object {
         private const val TAG = "NearbyTransport"
+
+        /**
+         * Nearby is part of Google Play services, so on an Amazon Fire tablet, a de-Googled ROM or
+         * a Huawei phone without it the API is simply not there: every advert fails with "Nearby
+         * Connections API is not available on this device", for ever. Asking first lets the service
+         * leave this transport out and say something true instead of retrying every 15 seconds.
+         *
+         * Only a definite no counts. A Play services that is merely old or mid-update may still
+         * serve Nearby, and a wrong "unavailable" would take a working radio away.
+         */
+        fun isAvailable(context: Context): Boolean {
+            val status = runCatching {
+                GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)
+            }.getOrDefault(ConnectionResult.SUCCESS)
+            return status != ConnectionResult.SERVICE_MISSING &&
+                status != ConnectionResult.SERVICE_INVALID &&
+                status != ConnectionResult.SERVICE_DISABLED
+        }
 
         /** Must match on every device, and must not collide with any other app. */
         const val SERVICE_ID = "club.laindon.mesh"

@@ -101,8 +101,13 @@ class MeshService : Service() {
         // Nearby finds other phones. Nearby does not exist off Android, so a PC hub finds this
         // phone by its BLE advert, or calls the RFCOMM socket if the two happen to be paired. One
         // sync engine drives all three: MultiTransport keeps the peer ids apart.
+        //
+        // On a device with no Google Play services — an Amazon Fire tablet, a de-Googled ROM —
+        // Nearby is absent, so it is left out rather than failing for ever. What is left answers
+        // but never calls, so such a device can be collected by a PC hub and nothing else.
+        val nearby = NearbyTransport.isAvailable(this)
         val radios = buildList<Transport> {
-            add(NearbyTransport(this@MeshService))
+            if (nearby) add(NearbyTransport(this@MeshService))
             if (prefs.bluetoothLink) {
                 add(BleGattTransport(this@MeshService))
                 add(BluetoothSppTransport(this@MeshService))
@@ -126,6 +131,7 @@ class MeshService : Service() {
         combined.start(Transport.advertiseName(hub, mailbox.me.shortCode, name), syncEngine)
         MeshState.setRunning(true)
         MeshState.event(if (hub) "Hub mode running" else "Personal mode running")
+        if (!nearby) MeshState.event(noPlayServices(prefs.bluetoothLink))
 
         scope.launch {
             // Make sure our own announcements exist, so anyone who meets us can write back.
@@ -150,6 +156,19 @@ class MeshService : Service() {
                 MeshState.setPeers(engine?.connectedPeers ?: 0)
             }
         }
+    }
+
+    /**
+     * What to tell someone on a device with no Google Play services. Nothing can make Nearby
+     * appear there, so say plainly what is left: the Bluetooth transports answer a PC hub but
+     * never call anyone, so another phone cannot be met at all.
+     */
+    private fun noPlayServices(bluetoothLink: Boolean): String = if (bluetoothLink) {
+        "No Google Play services on this device, so it cannot find other phones. A PC hub can " +
+            "still collect its mail over Bluetooth."
+    } else {
+        "No Google Play services on this device, so it cannot find other phones. Turn on " +
+            "\"Answer a PC hub\" in Settings to let a PC collect its mail."
     }
 
     /** Local-only hotspot arrived in Android 8. Older hubs still work, just without the web page. */

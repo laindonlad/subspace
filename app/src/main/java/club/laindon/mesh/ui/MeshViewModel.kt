@@ -13,6 +13,7 @@ import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.data.Blocked
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.MeshRecord
+import club.laindon.mesh.transport.NearbyTransport
 import club.laindon.mesh.update.Updates
 import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,13 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
 
     private val mailbox = (app as MeshApp).mailbox
     private val prefs = Prefs(app)
+
+    /**
+     * False where there is no Google Play services and so no Nearby: an Amazon Fire tablet, a
+     * de-Googled ROM. Such a device can only be called by a PC hub, which changes what the
+     * Bluetooth setting means, so the wording has to change with it.
+     */
+    val canFindPhones: Boolean = NearbyTransport.isAvailable(app)
 
     val myShortCode: String = mailbox.me.shortCode
     val myMailboxId: String = mailbox.mailboxId
