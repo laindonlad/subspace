@@ -26,6 +26,9 @@ object Rooms {
     /** Levels of replies under a notice. */
     const val MAX_LEVEL = 4
 
+    /** Said beside a notice whose signature nobody here can check, in both apps and on the web page. */
+    const val NOT_VERIFIED = "sender not verified"
+
     private const val HEADING = "Room: "
     private const val REPLY = "Re: "
 

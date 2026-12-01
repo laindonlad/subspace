@@ -105,7 +105,8 @@ class SqliteStore(databaseFile: File) {
                      lastMet INTEGER NOT NULL DEFAULT 0,
                      homeHubAt INTEGER NOT NULL DEFAULT 0,
                      favourite INTEGER NOT NULL DEFAULT 0,
-                     lastSeen INTEGER NOT NULL DEFAULT 0
+                     lastSeen INTEGER NOT NULL DEFAULT 0,
+                     hubConfirmed INTEGER NOT NULL DEFAULT 0
                    )"""
             )
             // The phone's MeshDb migration 1 to 2, for a database made before this column existed.
@@ -150,6 +151,11 @@ class SqliteStore(databaseFile: File) {
             if (!has("contacts", "lastSeen")) {
                 statement.execute("ALTER TABLE contacts ADD COLUMN lastSeen INTEGER NOT NULL DEFAULT 0")
                 statement.execute("UPDATE contacts SET lastSeen = strftime('%s', 'now', 'start of day') * 1000")
+            }
+            // And its migration 9 to 10.
+            if (!has("contacts", "hubConfirmed")) {
+                statement.execute("ALTER TABLE contacts ADD COLUMN hubConfirmed INTEGER NOT NULL DEFAULT 0")
+                statement.execute("UPDATE contacts SET hubConfirmed = 1 WHERE isHub = 1 AND confirmed = 1")
             }
             statement.execute(
                 "CREATE TABLE IF NOT EXISTS stubs (id TEXT NOT NULL PRIMARY KEY, until INTEGER NOT NULL)"
@@ -507,11 +513,34 @@ class SqliteStore(databaseFile: File) {
             }
         }
 
-        /** Oldest courier mail first: the storage cap sheds other people's post, never our own. */
-        override suspend fun oldestCourier(limit: Int): List<MeshRecord> = read {
+        override suspend fun courierBytes(): Long = read {
+            query("SELECT COALESCE(SUM(LENGTH(body) + LENGTH(sig) + 160), 0) FROM records WHERE courier = 1") {
+                if (it.next()) it.getLong(1) else 0L
+            }
+        }
+
+        override suspend fun shedFirst(limit: Int): List<MeshRecord> = read {
             query(
-                "SELECT * FROM records WHERE courier = 1 ORDER BY created ASC LIMIT ?", limit,
+                """SELECT r.* FROM records r JOIN (
+             SELECT from_mb AS who, SUM(LENGTH(body) + 224) AS load FROM records WHERE courier = 1 GROUP BY from_mb
+           ) s ON s.who = r.from_mb
+           WHERE r.courier = 1 ORDER BY r.verified ASC, s.load DESC, r.receivedAt ASC LIMIT ?""",
+                limit,
             ) { it.records() }
+        }
+
+        override suspend fun strangerMailBytes(me: String): Long = read {
+            query(
+                """SELECT COALESCE(SUM(LENGTH(body) + 224), 0) FROM records WHERE to_mb = ? AND kind = 'mail'
+             AND from_mb NOT IN (SELECT mailboxId FROM contacts WHERE confirmed = 1 OR clubSigned = 1)""",
+                me,
+            ) { if (it.next()) it.getLong(1) else 0L }
+        }
+
+        override suspend fun mailBytesFrom(from: String, me: String): Long = read {
+            query("SELECT COALESCE(SUM(LENGTH(body) + 224), 0) FROM records WHERE to_mb = ? AND from_mb = ? AND kind = 'mail'", me, from) {
+                if (it.next()) it.getLong(1) else 0L
+            }
         }
 
         override fun inbox(me: String): Flow<List<MeshRecord>> = watch {
@@ -562,8 +591,8 @@ class SqliteStore(databaseFile: File) {
                 db.prepareStatement(
                     """INSERT INTO contacts
                          (mailboxId, name, signPublic, boxPublic, homeHub, clubSigned, addedAt, confirmed,
-                          isHub, lastMet, homeHubAt, favourite, lastSeen)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                          isHub, lastMet, homeHubAt, favourite, lastSeen, hubConfirmed)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(mailboxId) DO UPDATE SET
                          name = excluded.name,
                          signPublic = excluded.signPublic,
@@ -575,7 +604,8 @@ class SqliteStore(databaseFile: File) {
                          lastMet = excluded.lastMet,
                          homeHubAt = excluded.homeHubAt,
                          favourite = excluded.favourite,
-                         lastSeen = excluded.lastSeen"""
+                         lastSeen = excluded.lastSeen,
+                         hubConfirmed = excluded.hubConfirmed"""
                 ).use { s ->
                     s.setString(1, contact.mailboxId)
                     s.setString(2, contact.name)
@@ -590,6 +620,7 @@ class SqliteStore(databaseFile: File) {
                     s.setLong(11, contact.homeHubAt)
                     s.setInt(12, if (contact.favourite) 1 else 0)
                     s.setLong(13, contact.lastSeen)
+                    s.setInt(14, if (contact.hubConfirmed) 1 else 0)
                     s.executeUpdate()
                 }
             }
@@ -793,6 +824,7 @@ class SqliteStore(databaseFile: File) {
                     homeHubAt = getLong("homeHubAt"),
                     favourite = getInt("favourite") != 0,
                     lastSeen = getLong("lastSeen"),
+                    hubConfirmed = getInt("hubConfirmed") != 0,
                 )
             )
         }

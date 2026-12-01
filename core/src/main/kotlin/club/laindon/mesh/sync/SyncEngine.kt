@@ -16,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The sync exchange from the hand-off doc, driven off whatever [Transport] is connected.
@@ -52,7 +53,11 @@ class SyncEngine(
 
     private class Session(val peer: Transport.Peer) {
         /** One queue and one reader, because pages and done only mean anything in order. */
-        val inbox = Channel<JSONObject>(Channel.UNLIMITED)
+        val inbox = Channel<ByteArray>(Channel.UNLIMITED)
+
+        /** What bounds it: a channel limit would count frames, and it is bytes that run out. */
+        val waiting = AtomicInteger()
+        val frames = AtomicInteger()
         val nonce: ByteArray = CryptoBox.randomBytes(16)
         var peerMailbox: String? = null
         var peerIsHub: Boolean = peer.isHub
@@ -78,9 +83,10 @@ class SyncEngine(
         val session = Session(peer)
         sessions[peer.id] = session
         scope.launch {
-            for (json in session.inbox) {
+            for (frame in session.inbox) {
+                session.waiting.addAndGet(-frame.size)
                 try {
-                    handle(session, json)
+                    Wire.parse(frame)?.let { handle(session, it) }
                 } catch (e: Exception) {
                     MeshLog.w(TAG, "frame from " + peer.id + " failed", e)
                 }
@@ -133,8 +139,16 @@ class SyncEngine(
 
     override fun onFrame(peerId: String, frame: ByteArray) {
         val session = sessions[peerId] ?: return
-        val json = Wire.parse(frame) ?: return
-        session.inbox.trySend(json)
+        // Unread until it is this frame's turn: parsed JSON takes several times the room.
+        val waiting = session.waiting.addAndGet(frame.size)
+        if (session.frames.incrementAndGet() > MAX_FRAMES || waiting > MAX_WAITING_BYTES) {
+            if (!sessions.remove(peerId, session)) return
+            session.inbox.cancel() // none of what is waiting is worth reading
+            onEvent("Hung up on " + session.peer.shortCode + ": it sent too much")
+            transport.disconnect(peerId)
+            return
+        }
+        session.inbox.trySend(frame)
     }
 
     override fun onStatus(message: String) = onEvent(message)
@@ -182,7 +196,7 @@ class SyncEngine(
         if (signPk == null || boxPk == null || nonce == null || sig == null) return
 
         // The address is the hash of the keys, so a forged pairing of the two cannot stand up.
-        if (Identity.mailboxIdFor(signPk, boxPk) != claimed) {
+        if (!Identity.keysMatch(signPk, boxPk, claimed)) {
             onEvent("Rejected a peer: mailbox ID does not match its keys")
             transport.disconnect(s.peer.id)
             return
@@ -226,6 +240,8 @@ class SyncEngine(
                 ).joinToString(":"),
                 confirmed = false, // the keys are proven; the name is only what they call themselves
             )
+        } else {
+            mailbox.repairKeys(claimed, signPk, boxPk)
         }
 
         mailbox.met(claimed, s.peerIsHub)
@@ -319,6 +335,12 @@ class SyncEngine(
 
         /** A hostile phone cannot fill our storage in one meeting. */
         const val MAX_RECORDS_PER_SESSION = Mailbox.MEETING_LIMIT
+
+        /** Frames from one peer in one meeting. The longest honest exchange is under half of this. */
+        const val MAX_FRAMES = 1_000
+
+        /** Bytes heard and not yet dealt with. More than a whole meeting's records come to. */
+        const val MAX_WAITING_BYTES = 12 * 1024 * 1024
 
         /** And cannot fill our memory with a list of ids. */
         const val MAX_HAVE_IDS = 20_000

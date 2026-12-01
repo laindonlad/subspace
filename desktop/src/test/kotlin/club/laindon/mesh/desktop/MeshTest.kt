@@ -472,6 +472,7 @@ class MeshTest {
         val bob = Node("bob")
         val carol = Node("carol")
         carol.knows(bob)
+        bob.knows(ann) // or it is not proven hers, and not acknowledged
         val m = write(ann, bob)
         bob.mailbox.ingest(m.copy(text = null))
         val receipt = bob.store.records.ownOfKind(bob.id, MeshRecord.KIND_RECEIPT, 0).single()
@@ -1458,6 +1459,7 @@ class MeshTest {
     fun `a receipt not yet sent is withdrawn by a block`() = runBlocking<Unit> {
         val ann = Node("ann")
         val bob = Node("bob")
+        bob.knows(ann)
         val m = write(ann, bob)
         bob.mailbox.ingest(m.copy(text = null))
         assertEquals(1, bob.store.records.ownOfKind(bob.id, MeshRecord.KIND_RECEIPT, 0).size)

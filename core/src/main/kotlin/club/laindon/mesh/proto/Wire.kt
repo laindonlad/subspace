@@ -125,6 +125,24 @@ object Wire {
     /** 128 bits of lower-case hex, which is what record ids and mailbox ids both are. */
     fun isMailboxId(s: String): Boolean = s.length == 32 && s.all { it in "0123456789abcdef" }
 
+    /**
+     * Whether the fields are ones a real device could have written. The sender's address above all: it
+     * is shown to people, so it must never be a sentence.
+     */
+    fun wellFormed(r: MeshRecord): Boolean =
+        isMailboxId(r.id) && isMailboxId(r.from) &&
+            (isMailboxId(r.to) || r.to == MeshRecord.BROADCAST) &&
+            r.kind.length in 1..MAX_KIND && r.kind.all { it in 'a'..'z' } &&
+            r.body.size <= MAX_BODY_BYTES && r.sig.size == SIG_BYTES &&
+            r.created > 0 && r.expires > r.created && r.expires - r.created <= MAX_LIFE_MS &&
+            (r.kind != MeshRecord.KIND_RECEIPT || r.ref?.let { isMailboxId(it) } == true)
+
+    private const val MAX_KIND = 16
+    private const val SIG_BYTES = 64
+
+    /** A key announcement lasts a year, and nothing lasts longer. */
+    private const val MAX_LIFE_MS = 366L * 24 * 60 * 60 * 1000
+
     // ---- refuse lists ---------------------------------------------------
 
     /** Frozen: what a refuse list's signature covers. */
@@ -142,7 +160,7 @@ object Wire {
 
     /** The list inside an already proven statement, or null if there is none or it is not theirs. */
     fun refuseFrom(bytes: ByteArray, statement: HomeHub): Refuse? = try {
-        val o = JSONObject(String(bytes, Charsets.UTF_8)).getJSONObject("refuse")
+        val o = json(bytes).getJSONObject("refuse")
         val ids = o.getJSONArray("ids")
         val senders = (0 until minOf(ids.length(), MAX_REFUSED)).map { ids.getString(it) }
         val r = Refuse(o.getLong("at"), senders, CryptoBox.unb64(o.getString("sig")))
@@ -183,7 +201,7 @@ object Wire {
 
     /** Null unless the keys match the mailbox and the signature is theirs. */
     fun homeHubFrom(bytes: ByteArray): HomeHub? = try {
-        val o = JSONObject(String(bytes, Charsets.UTF_8))
+        val o = json(bytes)
         val h = HomeHub(
             who = o.getString("who"),
             signPublic = CryptoBox.unb64(o.getString("signPk")),
@@ -193,7 +211,7 @@ object Wire {
             sig = CryptoBox.unb64(o.getString("sig")),
         )
         val genuine = (h.hub.isEmpty() || isMailboxId(h.hub)) &&
-            Identity.mailboxIdFor(h.signPublic, h.boxPublic) == h.who &&
+            Identity.keysMatch(h.signPublic, h.boxPublic, h.who) &&
             CryptoBox.verify(homeHubBytes(h.who, h.hub, h.at), h.sig, h.signPublic)
         if (genuine) h else null
     } catch (e: Exception) {
@@ -312,9 +330,55 @@ object Wire {
     fun done(): ByteArray = JSONObject().apply { put("t", T_DONE) }.toString().toByteArray()
 
     fun parse(bytes: ByteArray): JSONObject? = try {
-        if (bytes.size > MAX_FRAME_BYTES) null
-        else JSONObject(String(bytes, Charsets.UTF_8))
+        if (bytes.size > MAX_FRAME_BYTES) null else json(bytes)
     } catch (e: Exception) {
         null
     }
+
+    /**
+     * The only way JSON from anybody else is to be read. Android's parser calls itself for every level,
+     * so one frame of nothing but brackets overflows the stack, which no `catch (e: Exception)` stops.
+     */
+    private fun json(bytes: ByteArray): JSONObject {
+        val text = String(bytes, Charsets.UTF_8)
+        if (!plainJson(text)) throw IllegalArgumentException("not JSON, or nested too deep")
+        return JSONObject(text)
+    }
+
+    /**
+     * Nothing a parser could read differently from this: JSON as written down, no deeper than anything
+     * here is, and no number longer than a number is. Both platforms' parsers also take comments, single
+     * quotes and words with quotes in the middle, any of which could hide brackets from a simple count.
+     */
+    fun plainJson(text: String): Boolean {
+        var depth = 0
+        var last = ' ' // the last character that was not a space, or the closing quote of a string
+        var word = 0
+        var at = 0
+        while (at < text.length) {
+            val c = text[at++]
+            when (c) {
+                '{', '[' -> if (++depth > MAX_JSON_DEPTH) return false
+                '}', ']' -> if (--depth < 0) return false
+                ',', ':', ' ', '\t', '\n', '\r' -> Unit
+                '"' -> {
+                    if (last !in "{[,:") return false
+                    while (true) {
+                        if (at >= text.length) return false
+                        val s = text[at++]
+                        if (s == '"') break
+                        if (s == '\\') at++
+                    }
+                }
+                else -> if (!(c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "+-.")) return false
+            }
+            word = if (c in "{}[],: \t\n\r\"") 0 else word + 1
+            if (word > MAX_JSON_WORD) return false
+            if (c !in " \t\n\r") last = c
+        }
+        return depth == 0
+    }
+
+    private const val MAX_JSON_DEPTH = 16
+    private const val MAX_JSON_WORD = 32
 }

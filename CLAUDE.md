@@ -258,8 +258,10 @@ outbound record delivered and dropping any courier copy.
 - **A finished record leaves a stub** (`stubs` table, 30 days), which `exists` and `heldIds` count:
   delivered, deleted, expired, or replaced by a newer announcement. Mail shed for space does not,
   so that a flood cannot make a hub refuse real mail for a month.
-- **A receipt counts only if it is verified and from the record's recipient.** Anything less lets
-  anyone who has seen an id destroy the message. One that arrives before its sender's key is
+- **A receipt counts only if it is verified, from the record's recipient and to its writer.** Anything
+  less lets anyone who has seen an id destroy the message: ids are chosen by writers, so they can send
+  the recipient their own mail under it and use the receipt. For the same reason mail is acknowledged
+  only once its sender is proven (`recheck` does it when the key comes late). One that arrives before its sender's key is
   acted on by `Mailbox.recheck` later, which is why `keyreg` still goes to every phone.
 - **Filter before limiting.** Offers are chosen by id, what the peer holds is taken out, and only
   then is a limit applied. The other way round, the first 50 hid everything behind them for ever.
@@ -281,6 +283,7 @@ outbound record delivered and dropping any courier copy.
   so it is nearly always older than a newcomer, and without it nothing that person signs verifies.
   A hub declares zero and so backfills — it serves the board on its web page to people with no app.
   Unsigned, because the only person a lie about it can cost anything is the peer that told it.
+- **A notice whose signature cannot be checked says so** on both boards and the web page.
 - **Blocking is about what the owner reads, never what the device carries.** It filters the inbox
   and own board (not the hub web page), and drops new mail *to us* with a stub and **no receipt**:
   someone blocked learns nothing. The `blocked` table is by address, since a sender need not be a
@@ -296,6 +299,19 @@ outbound record delivered and dropping any courier copy.
   only, so a lie ages out while a real one is heard again at the next meeting. It decides nothing
   in the exchange, which is what the revision is for, and nothing installs itself: each app only
   says how to catch up, which grid down means a hub's web page or "Pass the app on".
+- **`AttackTest` is the audit of December 2026**, each attack against the real code. Never weaken one to
+  get a change past it.
+- **JSON from anybody else is read only through `Wire.json`**, which checks `plainJson` first. Android's
+  parser recurses, so one frame of brackets is a stack overflow, which `catch (e: Exception)` misses.
+- **`Wire.wellFormed` decides what a record may say**: above all that `from` is an address, because
+  screens show it. Never show a raw `from`. Check our own signature on anything from our own address.
+- **Keys are checked with `Identity.keysMatch`, never the hash alone.** The hash runs both keys together,
+  so the same bytes cut elsewhere give the same address and a key that does not work.
+- **`isHub` is the other device's word.** What only hubs are told goes to `Contact.trustedHub`, which
+  needs the owner to have confirmed it while it was a hub (`hubConfirmed`).
+- **The storage cap counts and sheds courier records only**, unproven senders first, then whoever takes
+  most room, and by `receivedAt`: `created` is whatever the writer put. Mail to the owner from people
+  not confirmed has its own limits. Web posts are `courier`, so a hub can shed them.
 - **`lastMet` is kept for hubs only, by phones only**, and forgotten after 30 days. For people there
   is only `lastSeen`, a day with no time in it, forgotten after 30 days too. A hub must not log who
   visits it, so it keeps neither, and its Write list leaves nobody off.
@@ -350,8 +366,10 @@ outbound record delivered and dropping any courier copy.
 
 Body 16 KB (no photos), one record per Nearby frame, 255 courier messages handed to a passing
 phone per meeting, 400 records sent to or accepted from one peer per meeting, 8000 ids listed, 90 s session timeout, 60 s
-per-peer reconnect cooldown, 50 MB courier storage cap, 30-day default expiry, 7 days carrying
-other people's mail. They are named
+per-peer reconnect cooldown, 50 MB courier storage cap, 30-day default expiry, 366 days the longest, 7 days carrying
+other people's mail, 1,000 frames and 12 MB waiting per meeting, 2 MB of mail from one unconfirmed person
+and 20 MB from all. On the web page: 16 KB a post, 10 posts an address and 60 in all per 10 minutes, 40
+connections, local addresses only. They are named
 constants in `Wire`, `Mailbox`, `SyncEngine`, `NearbyTransport` and `Prefs` — change them there,
 not inline.
 
@@ -453,8 +471,12 @@ Made while writing this code, and recorded in the README:
 3. Tests cover the mailbox, exchange and routing, but not the crypto, `StreamFraming`, the Room
    migrations or any radio.
 4. No QR scanning on the PC, only pasting a contact code. Phones scan with `ScanActivity`.
-5. Blocking is by address, and a new install is a new address. Club key signing is the real answer.
-6. No assisted mailboxes for people without a smartphone.
+5. From the audit, needing a protocol revision: the sealed box is not tied to its sender, so a courier can
+   re-sign mail it cannot read as its own; a hello can be replayed, and its `mode` is unsigned; and a record
+   id is not derived from its content, so using one first keeps the real record out. Also the Windows
+   update is unsigned, the published APK is a debug build, and fake identities are free.
+6. Blocking is by address, and a new install is a new address. Club key signing is the real answer.
+7. No assisted mailboxes for people without a smartphone.
 
 The open questions in the hand-off doc that are still open — message limits beyond the current
 16 KB, retention, distribution via Play, the DPIA for UK GDPR, and which LoRa network is active

@@ -46,7 +46,7 @@ private val stamp = SimpleDateFormat("d MMM HH:mm", Locale.UK)
 private const val MAX_SHOWN = 200
 
 private fun shortOf(mailboxId: String): String =
-    runCatching { Identity.shortCodeFor(mailboxId) }.getOrDefault(mailboxId)
+    runCatching { Identity.shortCodeFor(mailboxId) }.getOrDefault("unknown")
 
 private fun JPanel.replaceWith(children: List<JComponent>) {
     removeAll()
@@ -511,7 +511,7 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
         about.isVisible = words.isNotEmpty()
 
         val key = selected + contacts.isEmpty() +
-            shown.joinToString { it.mailboxId + it.name + it.clubSigned + it.confirmed + it.isHub + it.favourite }
+            shown.joinToString { it.mailboxId + it.name + it.clubSigned + it.confirmed + it.isHub + it.hubConfirmed + it.favourite }
         if (key == drawn) return
         drawn = key
         if (contacts.isEmpty()) {
@@ -546,7 +546,7 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
             star.accessibleContext.accessibleName =
                 (if (c.favourite) "Remove from favourites: " else "Add to favourites: ") + c.name
             val row = fillRow(choice, star)
-            if (chosen && !c.trusted) listOf(row, confirmation(c)) else listOf(row)
+            if (chosen && c.toConfirm) listOf(row, confirmation(c)) else listOf(row)
         }
         val rest = shown.size - listed.size
         people.replaceWith(if (rest > 0) rows + note("and $rest more. Search to find them.") else rows)
@@ -819,7 +819,8 @@ internal class BoardScreen(
     private fun row(item: Rooms.Item, searching: Boolean): JComponent {
         val r = item.record
         val level = if (searching) 0 else item.level
-        val about = item.answers(searching)?.let { "  -  $it" } ?: ""
+        val about = (if (r.verified) "" else "  -  " + Rooms.NOT_VERIFIED) +
+            (item.answers(searching)?.let { "  -  $it" } ?: "")
         val buttons = buildList<JComponent> {
             if (item.canReply) add(Pill("Reply", icon = Art.REPLY, quiet = true) { answer(r) })
             if (r.from != model.myMailboxId) add(blockButton(r.verified) { model.block(r.from) })

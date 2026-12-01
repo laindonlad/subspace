@@ -7,6 +7,8 @@ import club.laindon.mesh.proto.Wire
 import club.laindon.mesh.update.Updates
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.runBlocking
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -36,8 +38,22 @@ class HubWebServer(
 
     private val stamp = SimpleDateFormat("d MMM, HH:mm", Locale.UK)
 
+    /** Posts lately, by address, and by everyone together under "". */
+    private val posts = HashMap<String, ArrayDeque<Long>>()
+
+    init {
+        // NanoHTTPD gives every connection a thread for as long as it likes to stay.
+        setAsyncRunner(object : DefaultAsyncRunner() {
+            override fun exec(clientHandler: ClientHandler) {
+                if (running.size >= MAX_CONNECTIONS) clientHandler.close() else super.exec(clientHandler)
+            }
+        })
+    }
+
     override fun serve(session: IHTTPSession): Response = try {
         when {
+            // The page is for the hub's own Wi-Fi. A phone also has an address on its mobile network.
+            !isLocal(session.remoteIpAddress) -> refuse(Response.Status.FORBIDDEN, "Local network only.")
             session.method == Method.POST && session.uri == "/post" -> handlePost(session)
             session.uri == "/" || session.uri.isEmpty() -> board()
             session.uri == "/room" -> room(
@@ -59,6 +75,12 @@ class HubWebServer(
     }
 
     private fun handlePost(session: IHTTPSession): Response {
+        // Looked at before any of it is read: it is spooled to disk and then read back whole.
+        val length = session.headers["content-length"]?.toLongOrNull()
+        val form = session.headers["content-type"]?.substringBefore(';')?.trim().equals(FORM, ignoreCase = true)
+        if (length == null || length !in 0..MAX_POST_BYTES || !form) {
+            return refuse(Response.Status.BAD_REQUEST, "That is not something this page can post.")
+        }
         val body = HashMap<String, String>()
         session.parseBody(body)
         val name = session.parameters["name"]?.firstOrNull()?.trim().orEmpty()
@@ -71,9 +93,27 @@ class HubWebServer(
             room, message = "Too long - keep it under $MAX_NOTICE_CHARS characters.", re = re,
         )
 
+        if (!mayPost(session.remoteIpAddress.orEmpty())) return room(
+            room, message = "Too many posts just now. Wait a few minutes and try again.", re = re,
+        )
+
         val who = if (name.isBlank()) "Anonymous" else name.take(40)
         runBlocking { mailbox.postNotice(who + ": " + text, room, own = false, re = re) }
         return room(room, message = "Posted.")
+    }
+
+    /** Hangs up as well, so that a body nobody is going to read is not taken for the next request. */
+    private fun refuse(status: Response.Status, why: String): Response =
+        newFixedLengthResponse(status, MIME_PLAINTEXT, why).apply { closeConnection(true) }
+
+    /** Each post is signed by the hub and goes to every phone, and nobody has to say who they are. */
+    private fun mayPost(address: String): Boolean = synchronized(posts) {
+        val now = System.currentTimeMillis()
+        posts.values.forEach { while (it.isNotEmpty() && it.first() <= now - POST_WINDOW_MS) it.removeFirst() }
+        posts.values.removeAll { it.isEmpty() }
+        if ((posts[address]?.size ?: 0) >= POSTS_EACH || (posts[""]?.size ?: 0) >= POSTS_ALL) return false
+        listOf(address, "").forEach { posts.getOrPut(it) { ArrayDeque() }.addLast(now) }
+        true
     }
 
     /** The rooms, to choose one. */
@@ -188,7 +228,8 @@ class HubWebServer(
             "<p class=empty>" + (if (search.isEmpty()) "Nothing in this room yet." else "Nothing found.") + "</p>"
         } else {
             found.take(MAX_SHOWN).joinToString("") { item ->
-                val about = item.answers(search.isNotEmpty())?.let { "  -  $it" } ?: ""
+                val about = (if (item.record.verified) "" else "  -  " + Rooms.NOT_VERIFIED) +
+                    (item.answers(search.isNotEmpty())?.let { "  -  $it" } ?: "")
                 val level = if (search.isEmpty()) item.level else 0
                 "<li class=l" + level + "><span class=when>" +
                     esc(stamp.format(Date(item.record.created)) + about) + "</span>" +
@@ -311,5 +352,24 @@ class HubWebServer(
         const val PORT = 8080
         const val MAX_NOTICE_CHARS = 280
         private const val MAX_SHOWN = 100
+
+        private const val FORM = "application/x-www-form-urlencoded"
+
+        /** Room for the longest notice with every character escaped, and no more. */
+        const val MAX_POST_BYTES = 16L * 1024
+        const val MAX_CONNECTIONS = 40
+
+        /** Posts in [POST_WINDOW_MS], from one address and from all of them. */
+        const val POSTS_EACH = 10
+        const val POSTS_ALL = 60
+        const val POST_WINDOW_MS = 10 * 60_000L
+
+        /** On a network of this hub's own, rather than out on the internet. */
+        fun isLocal(address: String?): Boolean {
+            if (address.isNullOrEmpty()) return false
+            val a = runCatching { InetAddress.getByName(address) }.getOrNull() ?: return false
+            val unique = a is Inet6Address && (a.address[0].toInt() and 0xFE) == 0xFC
+            return a.isLoopbackAddress || a.isSiteLocalAddress || a.isLinkLocalAddress || unique
+        }
     }
 }

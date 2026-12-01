@@ -64,10 +64,14 @@ interface Transport {
             return listOf(mode, shortCode, safe).joinToString("|").take(90)
         }
 
+        private const val MAX_CODE = 12
+
         fun parseAdvertiseName(raw: String): Pair<Boolean, String> {
             val parts = raw.split("|")
             val isHub = parts.getOrNull(0) == "H"
+            // Off the air, and shown in the log and the notification.
             val code = parts.getOrNull(1).orEmpty()
+                .filter { it in 'A'..'Z' || it in '0'..'9' || it == '-' }.take(MAX_CODE)
             return isHub to code
         }
     }

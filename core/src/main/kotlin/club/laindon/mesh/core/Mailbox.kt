@@ -16,6 +16,7 @@ import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Everything that happens to a record on this device: creating it, taking one in from a peer,
@@ -93,7 +94,9 @@ class Mailbox(
         if (contacts.isBlocked(to.mailboxId)) {
             return Result.failure(IllegalStateException("You have blocked " + to.name + ". Unblock them first."))
         }
-        val sealed = CryptoBox.seal(text.toByteArray(Charsets.UTF_8), to.boxPublic)
+        val sealed = sealTo(to, text.toByteArray(Charsets.UTF_8)) ?: return Result.failure(
+            IllegalStateException("The key held for " + to.name + " does not work. Meet them again, or add their code.")
+        )
         if (sealed.size > Wire.MAX_BODY_BYTES) {
             return Result.failure(IllegalArgumentException("Message too long for one record"))
         }
@@ -134,6 +137,7 @@ class Mailbox(
         ).copy(
             text = body, origin = MeshRecord.ORIGIN_SELF, verified = true,
             readAt = if (own) System.currentTimeMillis() else null,
+            courier = !own, // somebody else's, so it can be shed when storage is tight
         )
         records.insertIfNew(r)
         onQueued()
@@ -343,9 +347,10 @@ class Mailbox(
         }
     }
 
-    private suspend fun trustedHubs(): List<Contact> = trusted().filter { it.isHub }.take(MAX_HUBS_TOLD)
+    private suspend fun trustedHubs(): List<Contact> = trusted().filter { it.trustedHub }.take(MAX_HUBS_TOLD)
 
-    private suspend fun trustedPeople(): List<Contact> = trusted().filter { !it.isHub }.take(MAX_PEOPLE_TOLD)
+    /** Including anyone confirmed as a person who now says they are a hub: told no more than before. */
+    private suspend fun trustedPeople(): List<Contact> = trusted().filter { !it.trustedHub }.take(MAX_PEOPLE_TOLD)
 
     private suspend fun trusted(): List<Contact> {
         val blocked = contacts.blockedNow().map { it.mailboxId }.toSet()
@@ -353,11 +358,18 @@ class Mailbox(
     }
 
     private suspend fun sealStatement(statement: Wire.HomeHub, to: Contact, refuse: Wire.Refuse? = null) {
-        val r = signed(
-            to.mailboxId, MeshRecord.KIND_HOMEHUB,
-            CryptoBox.seal(statement.encode(refuse), to.boxPublic), HUB_TTL_MS,
-        ).copy(origin = MeshRecord.ORIGIN_SELF, verified = true)
+        val sealed = sealTo(to, statement.encode(refuse)) ?: return
+        val r = signed(to.mailboxId, MeshRecord.KIND_HOMEHUB, sealed, HUB_TTL_MS)
+            .copy(origin = MeshRecord.ORIGIN_SELF, verified = true)
         records.insertIfNew(r)
+    }
+
+    /** Null if their key is not one that can be sealed to, which anybody can announce. */
+    private fun sealTo(to: Contact, bytes: ByteArray): ByteArray? = try {
+        CryptoBox.seal(bytes, to.boxPublic)
+    } catch (e: Exception) {
+        MeshLog.w(TAG, "cannot seal to " + to.mailboxId + ": " + e.message)
+        null
     }
 
     /**
@@ -414,11 +426,17 @@ class Mailbox(
      */
     suspend fun ingest(incoming: MeshRecord): Ingest {
         val now = System.currentTimeMillis()
-        if (incoming.expires <= now) return Ingest.REJECTED
+        if (incoming.expires <= now || !Wire.wellFormed(incoming)) return Ingest.REJECTED
+        // Their clock may well be wrong, but not by a month. Nor can ours be trusted to say so if it
+        // has gone back to the year it was made, which is what a phone does after a flat battery.
+        if (now > CLOCK_FLOOR && incoming.created > now + MAX_AHEAD_MS) return Ingest.REJECTED
         if (records.exists(incoming.id)) return Ingest.DUPLICATE
 
         // Its receipt got here first: somebody else has already delivered it.
-        if (incoming.to != mailboxId && records.receiptsFor(incoming.id).any { it.verified && it.from == incoming.to }) {
+        if (incoming.to != mailboxId && records.receiptsFor(incoming.id).any {
+                it.verified && it.from == incoming.to && it.to == incoming.from
+            }
+        ) {
             finish(incoming.id)
             return Ingest.DUPLICATE
         }
@@ -427,11 +445,12 @@ class Mailbox(
         if (incoming.kind == MeshRecord.KIND_KEYREG) return ingestKeyReg(incoming)
 
         val sender = contacts.byId(incoming.from)
-        val verified = sender != null &&
-            CryptoBox.verify(Wire.canonicalBytes(incoming), incoming.sig, sender.signPublic)
+        // We are not our own contact, but nobody else can write as us.
+        val key = if (incoming.from == mailboxId) me.signPublic else sender?.signPublic
+        val verified = key != null && CryptoBox.verify(Wire.canonicalBytes(incoming), incoming.sig, key)
 
         // Holding the key and seeing a bad signature means forgery: drop it.
-        if (sender != null && !verified) {
+        if (key != null && !verified) {
             MeshLog.w(TAG, "bad signature on " + incoming.id + " from " + incoming.from)
             return Ingest.REJECTED
         }
@@ -442,7 +461,9 @@ class Mailbox(
         if (sender != null && heard) seen(sender, incoming.created)
         // Nobody is ever given more than half, so a larger claim is not to be believed.
         var stored = incoming.copy(
-            courier = !mine, verified = verified, shares = incoming.shares.coerceIn(1, MAX_SHARES / 2),
+            // Only mail is the owner's to keep. Anything else sent here can be shed like the rest.
+            courier = !mine || incoming.kind != MeshRecord.KIND_MAIL,
+            verified = verified, shares = incoming.shares.coerceIn(1, MAX_SHARES / 2),
         )
 
         if (mine && incoming.kind == MeshRecord.KIND_MAIL) {
@@ -461,17 +482,41 @@ class Mailbox(
         }
 
         if (mine && incoming.kind == MeshRecord.KIND_HOMEHUB) {
+            // It proves itself, and may be what brings the key its envelope is signed with.
             acceptHomeHub(incoming)
-            if (!contacts.isBlocked(incoming.from)) issueReceipt(incoming)
-            finish(incoming.id)
+            val known = contacts.byId(incoming.from)
+            if (known == null) {
+                records.insertIfNew(stored) // [recheck] finishes it when the key comes
+                return Ingest.NEW
+            }
+            if (!CryptoBox.verify(Wire.canonicalBytes(incoming), incoming.sig, known.signPublic)) return Ingest.REJECTED
+            finishHomeHub(incoming)
             return Ingest.NEW
         }
 
+        // A receipt to us for something that is not ours is of no use to anybody.
+        if (mine && incoming.kind == MeshRecord.KIND_RECEIPT &&
+            incoming.ref?.let { records.byId(it) }?.from != mailboxId
+        ) {
+            if (verified) finish(incoming.id)
+            return Ingest.DROPPED
+        }
+
+        // Nobody confirmed is ever turned away. Not stubbed: it can come when there is room.
+        if (mine && incoming.kind == MeshRecord.KIND_MAIL && !(verified && sender?.trusted == true) &&
+            (records.mailBytesFrom(incoming.from, mailboxId) + incoming.body.size > ONE_STRANGER_BYTES ||
+                records.strangerMailBytes(mailboxId) + incoming.body.size > ALL_STRANGERS_BYTES)
+        ) {
+            return Ingest.REJECTED
+        }
+
         records.insertIfNew(stored)
+        shedIfDue()
 
         when (incoming.kind) {
-            // Mail that has reached its owner is acknowledged, which frees every copy of it.
-            MeshRecord.KIND_MAIL -> if (mine) issueReceipt(incoming)
+            // Mail that has reached its owner is acknowledged, which frees every copy of it. Only once
+            // it is proven theirs: a receipt for a forgery would free every copy of the real one.
+            MeshRecord.KIND_MAIL -> if (mine && verified) issueReceipt(incoming)
             MeshRecord.KIND_RECEIPT -> applyReceipt(stored)
             MeshRecord.KIND_HUB -> if (verified) applyHub(stored)
         }
@@ -494,8 +539,10 @@ class Mailbox(
         if (!CryptoBox.verify(Wire.canonicalBytes(r), r.sig, signPk)) return Ingest.REJECTED
 
         records.insertIfNew(r.copy(courier = true, verified = true, text = name))
+        shedIfDue()
         dropSuperseded()
         if (r.from == mailboxId) return Ingest.NEW
+        repairKeys(r.from, signPk, boxPk)
         val known = contacts.byId(r.from)
         if (known == null) {
             contacts.put(
@@ -546,7 +593,9 @@ class Mailbox(
     private suspend fun applyReceipt(receipt: MeshRecord) {
         if (!receipt.verified) return
         val about = records.byId(receipt.ref ?: return) ?: return
-        if (about.to != receipt.from) return
+        // And only to whoever wrote it. Ids are chosen by writers, so anybody who has seen this one can
+        // send the recipient mail of their own under it; the receipt for that is addressed to them.
+        if (about.to != receipt.from || about.from != receipt.to) return
         if (about.from == mailboxId) {
             records.markDelivered(about.id, System.currentTimeMillis())
         } else {
@@ -575,8 +624,15 @@ class Mailbox(
             when (r.kind) {
                 MeshRecord.KIND_RECEIPT -> applyReceipt(r.copy(verified = true))
                 MeshRecord.KIND_HUB -> applyHub(r)
+                MeshRecord.KIND_MAIL -> if (r.to == mailboxId && !contacts.isBlocked(from)) issueReceipt(r)
+                MeshRecord.KIND_HOMEHUB -> if (r.to == mailboxId) finishHomeHub(r)
             }
         }
+    }
+
+    private suspend fun finishHomeHub(r: MeshRecord) {
+        if (!contacts.isBlocked(r.from)) issueReceipt(r)
+        finish(r.id)
     }
 
     /** Remove a record and remember its id, so that no peer can hand it back. */
@@ -600,20 +656,37 @@ class Mailbox(
         announce()
         var dropped = 0
         dropped += letGo(now)
-        val cap = prefs.courierCapBytes
-        if (records.totalBytes() > cap) {
-            for (r in records.oldestCourier(500)) {
-                // No stub: this was not finished with, and may be carried again when there is room.
-                records.deleteById(r.id)
-                dropped++
-                if (records.totalBytes() <= cap) break
-            }
-        }
+        dropped += shed()
         if (pruned > 0 || dropped > 0) {
             MeshLog.i(TAG, "sweep: " + pruned + " expired, " + dropped + " courier dropped")
         }
         return pruned + dropped
     }
+
+    /** Other people's records, down to the cap. Who is taking most room is worked out afresh each round. */
+    private suspend fun shed(): Int {
+        var over = records.courierBytes() - prefs.courierCapBytes
+        var dropped = 0
+        while (over > 0) {
+            val batch = records.shedFirst(SHED_BATCH)
+            if (batch.isEmpty()) break
+            for (r in batch) {
+                // No stub: this was not finished with, and may be carried again when there is room.
+                records.deleteById(r.id)
+                dropped++
+                over -= r.body.size + r.sig.size + 160
+                if (over <= 0) break
+            }
+        }
+        return dropped
+    }
+
+    /** Between sweeps too, or a flood has a quarter of an hour to fill the disk. */
+    private suspend fun shedIfDue() {
+        if (taken.incrementAndGet() % SHED_EVERY == 0) shed()
+    }
+
+    private val taken = AtomicInteger()
 
     /**
      * Let go of other people's mail this device has carried long enough.
@@ -676,15 +749,17 @@ class Mailbox(
             val mailbox = parts[2]
             val signPk = CryptoBox.unb64(parts[3])
             val boxPk = CryptoBox.unb64(parts[4])
-            val name = parts.drop(5).joinToString(":").ifBlank { Identity.shortCodeFor(mailbox) }
-            if (Identity.mailboxIdFor(signPk, boxPk) != mailbox) {
+            val name = cleanName(parts.drop(5).joinToString(":")).ifBlank { Identity.shortCodeFor(mailbox) }
+            if (!Identity.keysMatch(signPk, boxPk, mailbox)) {
                 Result.failure(IllegalArgumentException("Keys do not match the mailbox ID"))
             } else {
                 // Entering a code for someone already met must not lose what we know of them.
                 val known = contacts.byId(mailbox)
-                val c = known?.copy(name = name, confirmed = known.confirmed || confirmed)
-                    ?: Contact(mailbox, name, signPk, boxPk, confirmed = confirmed)
+                val c = known?.copy(
+                    name = name, signPublic = signPk, boxPublic = boxPk, confirmed = known.confirmed || confirmed,
+                ) ?: Contact(mailbox, name, signPk, boxPk, confirmed = confirmed)
                 contacts.put(c)
+                if (confirmed) hubConfirmed(c)
                 if (known == null) recheck(mailbox)
                 if (confirmed) publishHomeHub()
                 Result.success(c)
@@ -698,8 +773,28 @@ class Mailbox(
     suspend fun confirmContact(mailboxId: String): Contact? =
         contacts.byId(mailboxId)?.copy(confirmed = true)?.also {
             contacts.put(it)
+            hubConfirmed(it)
             publishHomeHub()
         }
+
+    /** Confirmed by somebody who could see that it calls itself a hub. */
+    private suspend fun hubConfirmed(c: Contact) {
+        if (!c.isHub || c.hubConfirmed) return
+        contacts.put(c.copy(hubConfirmed = true))
+        // What it was told as a person leaves out what a hub is told.
+        records.ownOfKind(mailboxId, MeshRecord.KIND_HOMEHUB, System.currentTimeMillis())
+            .filter { it.to == c.mailboxId }.forEach { finish(it.id) }
+    }
+
+    /**
+     * Keys that proved themselves, for a contact held with ones that cannot: the same bytes cut in the
+     * wrong place used to be taken, and left somebody nobody could write to.
+     */
+    suspend fun repairKeys(id: String, signPublic: ByteArray, boxPublic: ByteArray) {
+        val c = contacts.byId(id) ?: return
+        if (Identity.keysMatch(c.signPublic, c.boxPublic, id) || !Identity.keysMatch(signPublic, boxPublic, id)) return
+        contacts.put(c.copy(signPublic = signPublic, boxPublic = boxPublic))
+    }
 
     /** A peer has proved who it is. Hubs do not keep a record of who visited. */
     suspend fun met(mailboxId: String, isHub: Boolean) {
@@ -970,7 +1065,19 @@ class Mailbox(
 
         /** One line, and short. Names come off the air as well as from the keyboard. */
         fun cleanName(name: String): String {
-            val line = name.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim().take(MAX_NAME)
+            val shown = StringBuilder()
+            var at = 0
+            while (at < name.length) {
+                val c = name.codePointAt(at)
+                at += Character.charCount(c)
+                when (Character.getType(c).toByte()) {
+                    // Invisible ones make two names that look the same, or run the line backwards.
+                    Character.FORMAT -> Unit
+                    Character.CONTROL, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> shown.append(' ')
+                    else -> shown.appendCodePoint(c)
+                }
+            }
+            val line = shown.toString().trim().take(MAX_NAME)
             // Never half an emoji at the cut.
             return (if (line.lastOrNull()?.isHighSurrogate() == true) line.dropLast(1) else line).trim()
         }
@@ -1045,6 +1152,18 @@ class Mailbox(
         /** A home hub is restated every 30 days, so silence this long means it is out of date. */
         private val HOME_HUB_MEMORY_MS = TimeUnit.DAYS.toMillis(90)
         private val CLOCK_SLACK_MS = TimeUnit.DAYS.toMillis(1)
+
+        /** A clock that says earlier than this (1 December 2025) is one that has lost its time. */
+        private const val CLOCK_FLOOR = 1_764_547_200_000L
+        private val MAX_AHEAD_MS = TimeUnit.DAYS.toMillis(30)
+
+        private const val SHED_BATCH = 100
+        private const val SHED_EVERY = 64
+
+        /** Mail kept for the owner from one person they have not confirmed, and from all of them. */
+        const val ONE_STRANGER_BYTES = 2L * 1024 * 1024
+        const val ALL_STRANGERS_BYTES = 20L * 1024 * 1024
+
         private const val MAX_HUBS_TOLD = 20
         private const val MAX_PEOPLE_TOLD = 100
     }

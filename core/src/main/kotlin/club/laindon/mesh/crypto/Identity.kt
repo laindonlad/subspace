@@ -77,6 +77,16 @@ class Identity private constructor(
             return Identity(sign.secret, sign.public, box.secret, box.public)
         }
 
+        /**
+         * The address is the hash of the two keys run together, so the lengths are part of the check:
+         * the same bytes cut in another place give the same address and two keys that do not work.
+         */
+        fun keysMatch(signPublic: ByteArray, boxPublic: ByteArray, mailboxId: String): Boolean =
+            signPublic.size == KEY_BYTES && boxPublic.size == KEY_BYTES &&
+                mailboxIdFor(signPublic, boxPublic) == mailboxId
+
+        const val KEY_BYTES = 32
+
         fun mailboxIdFor(signPublic: ByteArray, boxPublic: ByteArray): String =
             CryptoBox.hex(CryptoBox.sha256(signPublic, boxPublic).copyOf(16))
 

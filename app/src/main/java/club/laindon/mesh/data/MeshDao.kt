@@ -256,9 +256,25 @@ interface RecordDao : RecordStore {
     @Query("SELECT COALESCE(SUM(LENGTH(body) + LENGTH(sig) + 160), 0) FROM records")
     override suspend fun totalBytes(): Long
 
-    /** Oldest courier mail first: the storage cap sheds other people's post, never our own. */
-    @Query("SELECT * FROM records WHERE courier = 1 ORDER BY created ASC LIMIT :limit")
-    override suspend fun oldestCourier(limit: Int): List<MeshRecord>
+    @Query("SELECT COALESCE(SUM(LENGTH(body) + LENGTH(sig) + 160), 0) FROM records WHERE courier = 1")
+    override suspend fun courierBytes(): Long
+
+    @Query(
+        """SELECT r.* FROM records r JOIN (
+             SELECT from_mb AS who, SUM(LENGTH(body) + 224) AS load FROM records WHERE courier = 1 GROUP BY from_mb
+           ) s ON s.who = r.from_mb
+           WHERE r.courier = 1 ORDER BY r.verified ASC, s.load DESC, r.receivedAt ASC LIMIT :limit"""
+    )
+    override suspend fun shedFirst(limit: Int): List<MeshRecord>
+
+    @Query(
+        """SELECT COALESCE(SUM(LENGTH(body) + 224), 0) FROM records WHERE to_mb = :me AND kind = 'mail'
+             AND from_mb NOT IN (SELECT mailboxId FROM contacts WHERE confirmed = 1 OR clubSigned = 1)"""
+    )
+    override suspend fun strangerMailBytes(me: String): Long
+
+    @Query("SELECT COALESCE(SUM(LENGTH(body) + 224), 0) FROM records WHERE to_mb = :me AND from_mb = :from AND kind = 'mail'")
+    override suspend fun mailBytesFrom(from: String, me: String): Long
 }
 
 @Dao

@@ -322,7 +322,7 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
                         )
                     }
                 }
-                if (chosen && !contact.trusted) {
+                if (chosen && contact.toConfirm) {
                     Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
                         Text(
                             "Anyone nearby can use any name. To confirm this is really them, ask " +
@@ -573,7 +573,8 @@ private fun RoomScreen(vm: MeshViewModel, room: Rooms.Room, notices: List<MeshRe
         items(shown, key = { it.record.id }) { item ->
             val notice = item.record
             val level = if (search.isBlank()) item.level else 0
-            val about = item.answers(search.isNotBlank())?.let { "  -  $it" } ?: ""
+            val about = (if (notice.verified) "" else "  -  " + Rooms.NOT_VERIFIED) +
+                (item.answers(search.isNotBlank())?.let { "  -  $it" } ?: "")
             Panel(
                 Modifier
                     .fillMaxWidth()
@@ -1404,6 +1405,6 @@ private fun Panel(
     }
 }
 
-/** Short code for display. Addresses like "broadcast" are not hex, so fall back to the raw value. */
+/** Short code for display. Never the raw value: it came off the air, and could say anything. */
 private fun shortOf(mailboxId: String): String =
-    runCatching { Identity.shortCodeFor(mailboxId) }.getOrDefault(mailboxId)
+    runCatching { Identity.shortCodeFor(mailboxId) }.getOrDefault("unknown")

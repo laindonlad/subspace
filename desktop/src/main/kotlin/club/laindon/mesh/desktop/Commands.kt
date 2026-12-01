@@ -382,7 +382,8 @@ class Commands(private val node: DesktopNode) {
         return board.joinToString("\n") { r ->
             val post = Rooms.read(r)
             pad(stamp.format(Date(r.created)), 14) +
-                (if (room.isBlank()) "[" + post.room + "] " else "") + post.text
+                (if (room.isBlank()) "[" + post.room + "] " else "") + post.text +
+                (if (r.verified) "" else "   [" + Rooms.NOT_VERIFIED + "]")
         }
     }
 

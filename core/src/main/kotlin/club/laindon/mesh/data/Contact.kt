@@ -34,7 +34,19 @@ data class Contact(
      * leave somebody long gone off the Write screen. Never kept by a hub, and never transmitted.
      */
     @ColumnInfo(defaultValue = "0") val lastSeen: Long = 0,
+    /**
+     * True when the owner confirmed this contact while it was a hub, so knowing that it was one.
+     * [isHub] alone is the other device's word, and confirming a person must not be enough for them
+     * to call themselves a hub and be told what hubs are told. Local only, never transmitted.
+     */
+    @ColumnInfo(defaultValue = "0") val hubConfirmed: Boolean = false,
 ) {
+    /** A hub the owner has vouched for as a hub: the only kind told who is blocked. */
+    val trustedHub: Boolean get() = isHub && hubConfirmed && trusted
+
+    /** Worth asking the owner to confirm: a stranger, or a hub confirmed before it was known as one. */
+    val toConfirm: Boolean get() = !trusted || (isHub && !hubConfirmed)
+
     /** Someone vouches for the name as well as the keys: the owner of this device, or the registrar. */
     val trusted: Boolean get() = confirmed || clubSigned
 
@@ -44,6 +56,7 @@ data class Contact(
         other.mailboxId == mailboxId && other.name == name && other.homeHub == homeHub &&
         other.clubSigned == clubSigned && other.confirmed == confirmed && other.isHub == isHub &&
         other.lastMet == lastMet && other.homeHubAt == homeHubAt &&
-        other.favourite == favourite && other.lastSeen == lastSeen
+        other.favourite == favourite && other.lastSeen == lastSeen &&
+        other.hubConfirmed == hubConfirmed
     override fun hashCode(): Int = mailboxId.hashCode()
 }

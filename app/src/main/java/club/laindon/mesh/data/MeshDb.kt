@@ -11,7 +11,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         MeshRecord::class, Contact::class, Stub::class, Handed::class, Blocked::class, Refused::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class MeshDb : RoomDatabase() {
@@ -107,13 +107,21 @@ abstract class MeshDb : RoomDatabase() {
             }
         }
 
+        /** A hub that was known as one when this was installed was confirmed as one. */
+        private val ADD_HUB_CONFIRMED = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE contacts ADD COLUMN hubConfirmed INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE contacts SET hubConfirmed = 1 WHERE isHub = 1 AND confirmed = 1")
+            }
+        }
+
         @Volatile
         private var instance: MeshDb? = null
 
         fun of(context: Context): MeshDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext, MeshDb::class.java, "mesh.db",
-            ).addMigrations(ADD_CONFIRMED, ADD_DELETED_AT, ADD_ROUTING, ADD_BLOCKED, ADD_REFUSED, ADD_SHARES, DROP_PLACE, ADD_FAVOURITE)
+            ).addMigrations(ADD_CONFIRMED, ADD_DELETED_AT, ADD_ROUTING, ADD_BLOCKED, ADD_REFUSED, ADD_SHARES, DROP_PLACE, ADD_FAVOURITE, ADD_HUB_CONFIRMED)
                 .fallbackToDestructiveMigration().build().also { instance = it }
         }
     }

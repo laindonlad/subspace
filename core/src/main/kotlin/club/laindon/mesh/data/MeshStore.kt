@@ -151,8 +151,21 @@ interface RecordStore {
     suspend fun pruneExpired(now: Long): Int
     suspend fun totalBytes(): Long
 
-    /** Oldest courier mail first: the storage cap sheds other people's post, never our own. */
-    suspend fun oldestCourier(limit: Int): List<MeshRecord>
+    /** What is held for other people: all that the storage cap is about, and all that it can shed. */
+    suspend fun courierBytes(): Long
+
+    /**
+     * What to shed first. Never our own post. Anything from a sender whose key we do not have, then
+     * whoever is taking most room here, then what has been here longest. Not by when a record says
+     * it was written: that is whatever its writer put, and a flood would put next year.
+     */
+    suspend fun shedFirst(limit: Int): List<MeshRecord>
+
+    /** Mail to [me] from everyone the owner has not confirmed. */
+    suspend fun strangerMailBytes(me: String): Long
+
+    /** Mail to [me] from one person. */
+    suspend fun mailBytesFrom(from: String, me: String): Long
 }
 
 interface ContactStore {

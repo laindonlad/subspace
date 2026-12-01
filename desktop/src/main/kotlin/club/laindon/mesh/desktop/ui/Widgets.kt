@@ -497,7 +497,7 @@ internal class Pill(
     private val quiet: Boolean = false,
     private val tint: Color = Palette.PRIMARY,
     action: () -> Unit,
-) : JButton(text) {
+) : JButton() {
 
     var art: Art.Icon? = icon
         set(value) {
@@ -514,6 +514,10 @@ internal class Pill(
         }
 
     init {
+        // Before the text: a hub's name is on one of these, and Swing would render it as HTML and
+        // fetch whatever it pointed at.
+        putClientProperty("html.disable", true)
+        this.text = text
         font = Type.TITLE
         isContentAreaFilled = false
         isBorderPainted = false
