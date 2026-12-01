@@ -111,14 +111,14 @@ You need **Android Studio** (Ladybug or newer), or a JDK 17 or 21 plus the Andro
 2. **Run** on a connected phone, or build a sideloadable APK:
 
 ```powershell
-./gradlew assembleDebug
-# app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleRelease
+# app/build/outputs/apk/release/app-release.apk
 ```
 
 Install on each test phone over USB:
 
 ```powershell
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
 All test phones can take the same debug APK — same signing key, so updates install over the top.
@@ -142,7 +142,7 @@ needs no Android SDK — only a JDK 17 or 21 — so it builds on its own:
 ```
 
 A node built that way carries no Android app to hand out, because nothing has built one. It says so
-at startup and `status` shows `App download  none in this build`; run `./gradlew assembleDebug`
+at startup and `status` shows `App download  none in this build`; run `./gradlew assembleRelease`
 first, or `./gradlew updateDownloads`, which builds the APK before packing it. The node is
 deliberately not made to depend on `:app`, so that `:core` and `:desktop` keep building with no
 Android SDK anywhere.

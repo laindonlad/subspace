@@ -17,14 +17,29 @@ android {
         versionName = providers.gradleProperty("subspace.versionName").get()
     }
 
+    // The key people's installs are signed with. It began as this PC's debug key, and has to stay the
+    // same key for ever (see subspace.signer). It need not stay under the debug password, which everybody
+    // knows: put a copy in a keystore with its own, and name it in the gradle.properties in the user's
+    // .gradle folder, never in this one.
+    val keystore = providers.gradleProperty("subspace.keystore").orNull
+    if (keystore != null) {
+        signingConfigs.create("publish") {
+            storeFile = file(keystore)
+            storePassword = providers.gradleProperty("subspace.keystore.password").get()
+            keyAlias = providers.gradleProperty("subspace.keystore.alias").getOrElse("androiddebugkey")
+            keyPassword = storePassword
+        }
+    }
+
     buildTypes {
         debug {
-            // Sideloaded test builds: keep everything readable, no shrinking.
             isMinifyEnabled = false
         }
+        // What is published. Not shrunk, so that a field test's stack traces can be read, and not
+        // debuggable: a debug build lets anybody with the unlocked phone and a cable copy its keys out.
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (keystore != null) "publish" else "debug")
         }
     }
 

@@ -93,12 +93,12 @@ val compileBleHelper by tasks.registering(Exec::class) {
 // A build with no APK lying about simply carries none, and the node and the web page say so.
 val bundleApp by tasks.registering(Copy::class) {
     description = "Carries the Android app, when one has been built, for a hub to hand out."
-    from(rootProject.layout.projectDirectory.file("app/build/outputs/apk/debug/app-debug.apk")) {
+    from(rootProject.layout.projectDirectory.file("app/build/outputs/apk/release/app-release.apk")) {
         // Has to match Updates.APK: that is the name BundledApp looks for and the page serves it as.
         rename { "subspace-android.apk" }
     }
     into(layout.buildDirectory.dir("bundled-app"))
-    mustRunAfter(":app:assembleDebug")
+    mustRunAfter(":app:assembleRelease")
 }
 
 sourceSets.main {

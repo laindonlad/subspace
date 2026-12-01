@@ -27,10 +27,11 @@ Requires JDK 17 or newer (`JAVA_HOME` if the one on `PATH` differs). Java 8 is t
 9.7.1 takes 17 as its minimum. Last built here with JDK 21.
 
 ```powershell
-./gradlew assembleDebug          # APK at app/build/outputs/apk/debug/app-debug.apk
-./gradlew installDebug           # build and push to the attached phone
+./gradlew assembleRelease          # APK at app/build/outputs/apk/release/app-release.apk
+./gradlew installRelease         # build what is published and push it to the attached phone
+./gradlew installDebug           # the same with a debugger allowed. Same key, so either replaces the other
 ./gradlew lint                   # Android lint (catches NewApi against minSdk 24)
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
 
 # the single most useful thing during a field test
 adb logcat -s NearbyTransport:V BleGatt:V SyncEngine:V Mailbox:V MeshService:V
@@ -175,7 +176,7 @@ and `Swap` replaces `lib` wholesale, so a PC that updates itself hands out the m
 afterwards with nothing further to do.
 
 **`:desktop` must not depend on `:app`.** `bundleApp` copies the APK if one happens to have been
-built and `mustRunAfter(":app:assembleDebug")` orders the two when something has asked for both,
+built and `mustRunAfter(":app:assembleRelease")` orders the two when something has asked for both,
 which `updateDownloads` does. A `dependsOn` would make `:core` and `:desktop` need the Android SDK
 and take away the fastest check that a change to the shared mesh compiles. A build with no APK
 carries none, says so at startup and in `status`, and the page offers Bluetooth instead.
@@ -414,7 +415,8 @@ not inline.
   PCs. `updateDownloads` checks the APK against `subspace.signer`; never change that value to get past it.
   Windows has no such check: the zip and the exe both keep keys in `%LOCALAPPDATA%\Subspace`, outside the
   program folder. `IdentityTest` fixes that path, the key names and a 0.2 identity, and `updateDownloads`
-  runs it. Never move or rename any of them without carrying the old keys across.
+  runs it. **The release build is what is published**, and `updateDownloads` refuses a debuggable one, which would
+  let anybody with the unlocked phone copy its keys out. Never move or rename any of those without carrying the old keys across.
 - **The exe cannot update itself.** `./gradlew :desktop:nativeZip` wraps the node as `Subspace.exe`
   with a jlink runtime inside, so a PC needs no Java at all, and `updateDownloads` publishes it
   **beside** the zip as `subspace-windows-exe.zip`, about 75 MB against the zip's 44. It is beside
@@ -474,7 +476,7 @@ Made while writing this code, and recorded in the README:
 5. From the audit, needing a protocol revision: the sealed box is not tied to its sender, so a courier can
    re-sign mail it cannot read as its own; a hello can be replayed, and its `mode` is unsigned; and a record
    id is not derived from its content, so using one first keeps the real record out. Also the Windows
-   update is unsigned, the published APK is a debug build, and fake identities are free.
+   update is unsigned, and fake identities are free.
 6. Blocking is by address, and a new install is a new address. Club key signing is the real answer.
 7. No assisted mailboxes for people without a smartphone.
 

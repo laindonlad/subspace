@@ -9,7 +9,6 @@ captures/
 .cxx/
 *.apk
 *.keystore
-!debug.keystore
 .kotlin/
 .vscode/
 bin/

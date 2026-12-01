@@ -11,13 +11,13 @@ plugins {
 // version.json that the Update button reads. Only built files go there: this source is private.
 tasks.register("updateDownloads") {
     // The tests because IdentityTest is what stops a release that would give everyone a new address.
-    dependsOn(":app:assembleDebug", ":desktop:distZip", ":desktop:nativeZip", ":desktop:test")
+    dependsOn(":app:assembleRelease", ":desktop:distZip", ":desktop:nativeZip", ":desktop:test")
     // The exe download goes beside the zip, not in place of it. `Updates.ZIP` is what the PC's
     // Update button fetches, and only the zip layout can replace itself: an app image has `app/`
     // and `runtime/` instead of the `desktop.jar` beside `bin/subspace.bat` that `Updater.home`
     // looks for, so the exe says so and asks to be downloaded again by hand.
     val built = mapOf(
-        "subspace-android.apk" to file("app/build/outputs/apk/debug/app-debug.apk"),
+        "subspace-android.apk" to file("app/build/outputs/apk/release/app-release.apk"),
         "subspace-windows.zip" to file("desktop/build/distributions/subspace.zip"),
         "subspace-windows-exe.zip" to file("desktop/build/distributions/subspace-windows-native.zip"),
     )
@@ -42,6 +42,13 @@ tasks.register("updateDownloads") {
                     "update without uninstalling, which deletes their identity and messages. Copy " +
                     ".android/debug.keystore from the PC that has that key into this user's .android folder."
             )
+        }
+        // A debug build hands its keys to anybody with the unlocked phone and a cable.
+        val manifest = com.android.apksig.apk.ApkUtils.getAndroidManifest(
+            com.android.apksig.util.DataSources.asDataSource(java.nio.ByteBuffer.wrap(apk.readBytes()))
+        )
+        if (com.android.apksig.apk.ApkUtils.getDebuggableFromBinaryAndroidManifest(manifest)) {
+            throw GradleException("Not published. The APK is a debug build.")
         }
         // Under any other id it would install beside the old app, as somebody new.
         if ("\"applicationId\": \"club.laindon.mesh\"" !in File(apk.parentFile, "output-metadata.json").readText()) {
