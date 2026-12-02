@@ -102,6 +102,7 @@ private const val BLOCK_QUESTION =
     "Block this person? You will not see their messages or notices. Anything they send you while " +
         "blocked is thrown away and never answered. They are not told. Hubs you have confirmed are, " +
         "so that they can drop it sooner. Blocking a hub also hides notices posted on its web page. " +
+        "A new install of the app on the same phone is blocked too, unless you have confirmed it. " +
         "You can undo this on the Me screen."
 private const val BLOCK_UNPROVEN =
     "\n\nThis sender is not verified, so it may really be somebody else using their address."
@@ -633,8 +634,22 @@ private const val BOARD_NOTE =
     "Public and signed, readable by everyone on the mesh. This is where needs, supplies and " +
         "roll-call notices go. Choose a room."
 private const val ROOM_NOTE =
-    "Your room is kept here. Other people see it once something is posted in it, and for as long as " +
-        "anything in it lasts."
+    "A room you add is yours: only you can close it, or stop somebody posting in it. Other people " +
+        "see it once something is posted in it."
+private const val BAN_QUESTION =
+    "Stop this person posting in your room? What they have posted here goes from everyone's board " +
+        "as your announcement reaches them, and so does anything they post later, from this phone or " +
+        "a new install on it. Everyone can see who you have banned. You can lift it here."
+private const val CLOSE_QUESTION =
+    "Close this room for everyone? It leaves every list, and what is in it goes, as your " +
+        "announcement reaches each phone. Nobody else can close it, or open it again."
+
+/** A room as people see it: its name, and whose it is unless it is nobody's. */
+private fun roomTitle(room: Rooms.Room, me: String): String = room.label + when (room.owner) {
+    null -> ""
+    me -> "  (yours)"
+    else -> "  (kept by " + shortOf(room.owner!!) + ")"
+}
 
 internal class BoardScreen(
     private val model: ClientModel,
@@ -662,6 +677,11 @@ internal class BoardScreen(
     private val cancel: Pill = Pill("Cancel reply") { answer(null) }
     private val search = Field("Search this room", limit = 100, singleLine = true)
     private val remove: Pill = Pill("Remove room") { removeRoom() }
+    private val close: JComponent = askButton("Close room", Art.BIN, CLOSE_QUESTION) {
+        open?.let { room -> model.closeRoom(room) { ok -> if (ok) show(null) } }
+    }
+    private val refused = note("")
+    private val banned = column(6)
     private val list = column(8)
 
     private val roomsPane = column(
@@ -677,10 +697,12 @@ internal class BoardScreen(
     )
     private val roomPane = column(
         8,
-        fillRow(name, remove, Pill("All rooms", icon = Art.BACK) { show(null) }),
+        fillRow(name, remove, close, Pill("All rooms", icon = Art.BACK) { show(null) }),
+        refused,
         quote,
         text,
         inline(post, cancel),
+        banned,
         divider(),
         search,
         list,
@@ -698,6 +720,7 @@ internal class BoardScreen(
             notices = it
             onUnread(it.count { r -> r.readAt == null })
             draw()
+            checkPosting() // what decides it arrives with announcements, which come with notices
         }
         show(null)
     }
@@ -720,9 +743,25 @@ internal class BoardScreen(
 
     private fun addRoom() {
         if (newRoom.value.isBlank()) return
-        val room = model.addRoom(newRoom.value) ?: return
-        newRoom.value = ""
-        show(room)
+        model.addRoom(newRoom.value) { room ->
+            if (room != null) {
+                newRoom.value = ""
+                show(room)
+            }
+        }
+    }
+
+    /** Whether the owner of the open room lets this device post in it. */
+    private fun checkPosting() {
+        val room = open ?: return
+        model.whyNotPost(room) { why ->
+            if (open != room) return@whyNotPost
+            refused.put(why.orEmpty())
+            refused.isVisible = why != null
+            text.isVisible = why == null
+            post.isVisible = why == null
+            roomPane.revalidate()
+        }
     }
 
     private fun removeRoom() {
@@ -738,10 +777,14 @@ internal class BoardScreen(
         search.value = ""
         roomsPane.isVisible = room == null
         roomPane.isVisible = room != null
+        refused.isVisible = false
+        text.isVisible = true
+        post.isVisible = true
         draw()
         enable()
         scroll.toTop()
         tick()
+        checkPosting()
         if (room != null) text.area.requestFocusInWindow()
     }
 
@@ -777,7 +820,7 @@ internal class BoardScreen(
         if (typed.isBlank()) return
         posting = true
         enable()
-        model.postNotice(typed.trim(), name.text, re) { ok ->
+        model.postNotice(typed.trim(), open ?: return, re) { ok ->
             posting = false
             val still = draftKey() == key
             if (ok && still && text.value == typed) {
@@ -798,9 +841,24 @@ internal class BoardScreen(
         }
         // Spelt as the list spells it, which can differ from what was typed to add it.
         val shown = all.firstOrNull { Rooms.same(it.name, room) } ?: Rooms.Room(room, 0, null)
-        name.put(shown.name)
-        remove.isVisible = shown.count == 0 && model.addedRooms.any { Rooms.same(it, room) }
+        name.put(roomTitle(shown, model.myMailboxId))
+        val mine = model.owns(room)
+        remove.isVisible = !mine && shown.count == 0 && model.addedRooms.any { Rooms.same(it, room) }
+        close.isVisible = mine
+        drawBanned(room)
         drawNotices(room)
+    }
+
+    /** For the owner: who is banned, each with a way to lift it. */
+    private fun drawBanned(room: String) {
+        val who = model.bannedFrom(room)
+        banned.isVisible = who.isNotEmpty()
+        banned.replaceWith(
+            if (who.isEmpty()) emptyList()
+            else listOf(note("Banned from this room:")) + who.map { id ->
+                inline(label(shortOf(id)), Pill("Lift ban", quiet = true) { model.unban(room, id) })
+            }
+        )
     }
 
     private fun drawRooms(all: List<Rooms.Room>) {
@@ -812,8 +870,8 @@ internal class BoardScreen(
             val latest = room.latest?.let { ", latest " + stamp.format(Date(it)) } ?: ""
             val news = if (room.unread > 0) "  -  " + room.unread + " unread" else ""
             Choice(
-                IconDisc(Art.roomIcon(room.name), if (room.unread > 0) Palette.PRIMARY else Palette.MUTED),
-                room.name, count + latest + news, room.name + news,
+                IconDisc(Art.roomIcon(room.label), if (room.unread > 0) Palette.PRIMARY else Palette.MUTED),
+                roomTitle(room, model.myMailboxId), count + latest + news, room.label + news,
                 if (room.unread > 0) Palette.PRIMARY else Palette.TEXT,
             ) { show(room.name) }
         })
@@ -845,6 +903,10 @@ internal class BoardScreen(
         val buttons = buildList<JComponent> {
             if (item.canReply) add(Pill("Reply", icon = Art.REPLY, quiet = true) { answer(r) })
             if (r.from != model.myMailboxId) add(blockButton(r.verified) { model.block(r.from) })
+            val room = open
+            if (room != null && r.from != model.myMailboxId && model.owns(room)) {
+                add(askButton("Ban", Art.BLOCK, BAN_QUESTION) { model.ban(room, r.from) })
+            }
             add(deleteButton(DELETE_NOTICE) { model.delete(r.id) })
         }
         val card = Card(4, if (level > 0) Palette.OUTLINE else null)

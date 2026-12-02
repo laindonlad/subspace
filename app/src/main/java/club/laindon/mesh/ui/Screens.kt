@@ -568,8 +568,22 @@ private const val BOARD_NOTE =
     "Public and signed, readable by everyone on the mesh. This is where needs, supplies and " +
         "roll-call notices go. Choose a room."
 private const val ROOM_NOTE =
-    "Your room is kept here. Other people see it once something is posted in it, and for as long as " +
-        "anything in it lasts."
+    "A room you add is yours: only you can close it, or stop somebody posting in it. Other people " +
+        "see it once something is posted in it."
+private const val BAN_QUESTION =
+    "Stop this person posting in your room? What they have posted here goes from everyone's board " +
+        "as your announcement reaches them, and so does anything they post later, from this phone or " +
+        "a new install on it. Everyone can see who you have banned. You can lift it here."
+private const val CLOSE_QUESTION =
+    "Close this room for everyone? It leaves every list, and what is in it goes, as your " +
+        "announcement reaches each phone. Nobody else can close it, or open it again."
+
+/** A room as people see it: its name, and whose it is unless it is nobody's. */
+private fun roomTitle(room: Rooms.Room, me: String): String = room.label + when (room.owner) {
+    null -> ""
+    me -> "  (yours)"
+    else -> "  (kept by " + shortOf(room.owner!!) + ")"
+}
 
 @Composable
 fun BoardScreen(vm: MeshViewModel, modifier: Modifier = Modifier) {
@@ -612,11 +626,11 @@ private fun RoomList(vm: MeshViewModel, rooms: List<Rooms.Room>, modifier: Modif
                 accent = if (room.unread > 0) scheme.primary else null,
             ) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconDisc(Art.roomIcon(room.name), if (room.unread > 0) scheme.primary else scheme.onSurfaceVariant)
+                    IconDisc(Art.roomIcon(room.label), if (room.unread > 0) scheme.primary else scheme.onSurfaceVariant)
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            room.name,
+                            roomTitle(room, vm.myMailboxId),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = if (room.unread > 0) scheme.primary else Color.Unspecified,
@@ -651,7 +665,7 @@ private fun RoomList(vm: MeshViewModel, rooms: List<Rooms.Room>, modifier: Modif
                     .padding(top = 8.dp),
             )
             OutlinedButton(
-                onClick = { if (vm.addRoom(name)) name = "" },
+                onClick = { vm.addRoom(name) { if (it) name = "" } },
                 enabled = name.isNotBlank(),
                 modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
             ) { Labelled(Art.PLUS, "Add room") }
@@ -665,6 +679,10 @@ private fun RoomScreen(vm: MeshViewModel, room: Rooms.Room, notices: List<MeshRe
     var search by remember(key) { mutableStateOf("") }
     val shown = remember(notices, key, search) { Rooms.threads(notices, key, search) }
     val text = vm.drafts[key].orEmpty()
+    val mine = vm.owns(room.name)
+    // What decides it comes in announcements, which arrive alongside notices.
+    var refused by remember(room.name) { mutableStateOf<String?>(null) }
+    LaunchedEffect(room.name, notices) { refused = vm.whyNotPost(room.name) }
 
     BackHandler { vm.room = null }
 
@@ -683,26 +701,51 @@ private fun RoomScreen(vm: MeshViewModel, room: Rooms.Room, notices: List<MeshRe
                     .padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Section(Art.roomIcon(room.name), room.name, Modifier.weight(1f))
-                if (room.count == 0 && vm.addedRooms.any { Rooms.same(it, room.name) }) {
+                Section(Art.roomIcon(room.label), roomTitle(room, vm.myMailboxId), Modifier.weight(1f))
+                if (!mine && room.count == 0 && vm.addedRooms.any { Rooms.same(it, room.name) }) {
                     TextButton(onClick = { vm.removeRoom(room.name) }) { Text("Remove room") }
                 }
+                if (mine) AskButton("Close room", Art.BIN, CLOSE_QUESTION) { vm.closeRoom(room.name) }
                 TextButton(onClick = { vm.room = null }) { Labelled(Art.BACK, "All rooms") }
             }
-            OutlinedTextField(
-                value = text,
-                onValueChange = { if (it.length <= 280) vm.drafts[key] = it },
-                label = { Text("Post in " + room.name) },
-                minLines = 2,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-            )
-            Button(
-                onClick = { vm.postNotice(text.trim(), room.name); vm.drafts.remove(key) },
-                enabled = text.isNotBlank(),
-                modifier = Modifier.padding(vertical = 8.dp),
-            ) { Labelled(Art.SEND, "Post") }
+            val why = refused
+            if (why != null) {
+                Text(
+                    why,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { if (it.length <= 280) vm.drafts[key] = it },
+                    label = { Text("Post in " + room.label) },
+                    minLines = 2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                )
+                Button(
+                    onClick = { vm.postNotice(text.trim(), room.name); vm.drafts.remove(key) },
+                    enabled = text.isNotBlank(),
+                    modifier = Modifier.padding(vertical = 8.dp),
+                ) { Labelled(Art.SEND, "Post") }
+            }
+            val banned = if (mine) vm.bannedFrom(room.name) else emptyList()
+            if (banned.isNotEmpty()) {
+                Text(
+                    "Banned from this room:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                banned.forEach { id ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(shortOf(id), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { vm.unban(room.name, id) }) { Text("Lift ban") }
+                    }
+                }
+            }
             HorizontalDivider()
             OutlinedTextField(
                 value = search,
@@ -746,6 +789,7 @@ private fun RoomScreen(vm: MeshViewModel, room: Rooms.Room, notices: List<MeshRe
                         if (item.canReply) TextButton(onClick = { vm.startAnswer(notice) }) { Labelled(Art.REPLY, "Reply") }
                         if (notice.from != vm.myMailboxId) {
                             BlockButton(notice.verified) { vm.block(notice.from) }
+                            if (mine) AskButton("Ban", Art.BLOCK, BAN_QUESTION) { vm.ban(room.name, notice.from) }
                         }
                         AskButton("Delete", Art.BIN, DELETE_NOTICE) { vm.delete(notice.id) }
                     }
@@ -1486,6 +1530,7 @@ private const val BLOCK_QUESTION =
     "Block this person? You will not see their messages or notices. Anything they send you while " +
         "blocked is thrown away and never answered. They are not told. Hubs you have confirmed are, " +
         "so that they can drop it sooner. Blocking a hub also hides notices posted on its web page. " +
+        "A new install of the app on the same phone is blocked too, unless you have confirmed it. " +
         "You can undo this on the Me screen."
 private const val BLOCK_UNPROVEN =
     "\n\nThis sender is not verified, so it may really be somebody else using their address."

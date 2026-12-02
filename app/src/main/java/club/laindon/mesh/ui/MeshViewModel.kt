@@ -232,8 +232,9 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun postNotice(text: String, room: String) = viewModelScope.launch {
-        mailbox.postNotice(text, room)
-        _toast.value = "Posted in " + room
+        runCatching { mailbox.postNotice(text, room) }
+            .onSuccess { _toast.value = "Posted in " + Rooms.label(room) }
+            .onFailure { _toast.value = it.message ?: "Could not post that" }
     }
 
     /** The room being read, or null for the list. Here, so that changing tabs does not lose it. */
@@ -245,19 +246,49 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
     var addedRooms by mutableStateOf(mailbox.addedRooms)
         private set
 
-    /** Adds and opens it. False once the person has been told why not. */
-    fun addRoom(name: String): Boolean = mailbox.addRoom(name)
-        .onSuccess {
-            addedRooms = mailbox.addedRooms
-            room = it
-        }
-        .onFailure { _toast.value = it.message ?: "Could not add that room" }
-        .isSuccess
+    /** Makes it, this person's own, and opens it. [done] is told whether it was made. */
+    fun addRoom(name: String, done: (Boolean) -> Unit = {}) = viewModelScope.launch {
+        mailbox.addRoom(name)
+            .onSuccess {
+                addedRooms = mailbox.addedRooms
+                room = it
+            }
+            .onFailure { _toast.value = it.message ?: "Could not add that room" }
+            .let { done(it.isSuccess) }
+    }
 
     fun removeRoom(name: String) {
         mailbox.removeRoom(name)
         addedRooms = mailbox.addedRooms
         room = null
+    }
+
+    fun owns(room: String): Boolean = mailbox.owns(room)
+
+    fun bannedFrom(room: String): List<String> = mailbox.bannedFrom(room)
+
+    /** Why this phone may not post in [room], or null if it may. */
+    suspend fun whyNotPost(room: String): String? = runCatching { mailbox.cannotPost(room) }.getOrNull()
+
+    fun ban(room: String, who: String) = viewModelScope.launch {
+        mailbox.banFromRoom(room, who)
+            .onSuccess { _toast.value = "Banned from " + Rooms.label(room) }
+            .onFailure { _toast.value = it.message ?: "Could not ban them" }
+    }
+
+    fun unban(room: String, who: String) = viewModelScope.launch {
+        mailbox.unbanFromRoom(room, who)
+        _toast.value = "Ban lifted"
+    }
+
+    fun closeRoom(room: String) = viewModelScope.launch {
+        mailbox.closeRoom(room)
+            .onSuccess {
+                addedRooms = mailbox.addedRooms
+                this@MeshViewModel.room = null
+                _toast.value = "Closed " + Rooms.label(room)
+            }
+            .onFailure { _toast.value = it.message ?: "Could not close it" }
     }
 
     fun addContact(code: String) = viewModelScope.launch {

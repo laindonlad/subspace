@@ -118,8 +118,9 @@ class HubWebServer(
         )
 
         val who = if (name.isBlank()) "Anonymous" else name.take(40)
-        runBlocking { mailbox.postNotice(who + ": " + text, room, own = false, re = re) }
-        return room(room, message = "Posted.")
+        // The room's owner may have closed it, or stopped this hub posting in it.
+        val posted = runCatching { runBlocking { mailbox.postNotice(who + ": " + text, room, own = false, re = re) } }
+        return room(room, message = posted.exceptionOrNull()?.message?.let { "Not posted. $it" } ?: "Posted.")
     }
 
     /** Hangs up as well, so that a body nobody is going to read is not taken for the next request. */
@@ -131,7 +132,7 @@ class HubWebServer(
         val rooms = Rooms.list(runBlocking { mailbox.noticesNow() }, mailbox.addedRooms)
         val rows = rooms.joinToString("") {
             val latest = it.latest?.let { at -> ", latest " + stampOf(Date(at)) } ?: ""
-            "<li><a href=\"/room?room=" + URLEncoder.encode(it.name, "UTF-8") + "\">" + esc(it.name) + "</a>" +
+            "<li><a href=\"/room?room=" + URLEncoder.encode(it.name, "UTF-8") + "\">" + esc(it.label) + "</a>" +
                 "<span class=when>" + esc(noticeCount(it.count) + latest) + "</span></li>"
         }.let { "<ul class=board>" + it + "</ul>" }
 
@@ -259,7 +260,7 @@ class HubWebServer(
         return html(
             """
             <p><a href=/>All rooms</a></p>
-            <h1>${esc(name)}</h1>
+            <h1>${esc(Rooms.label(name))}</h1>
             ${banner(message)}
             <form method=get action=/room>
               $hidden

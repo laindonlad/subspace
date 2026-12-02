@@ -1,5 +1,6 @@
 package club.laindon.mesh.desktop.ui
 
+import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.data.Blocked
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
@@ -82,16 +83,50 @@ internal class ClientModel(private val node: DesktopNode) {
     /** [re] is the notice this answers, if it answers one. */
     fun postNotice(text: String, room: String, re: String?, done: (Boolean) -> Unit) = act(done) {
         mailbox.postNotice(text, room, re = re)
-        "Posted in $room"
+        "Posted in " + Rooms.label(room)
     }
 
     val addedRooms: List<String> get() = mailbox.addedRooms
 
-    /** The room's name, or null once the person has been told why not. */
-    fun addRoom(name: String): String? =
-        mailbox.addRoom(name).onFailure { onToast(it.message ?: "Could not add that room") }.getOrNull()
+    /** [done] is given the room as listed, or null once the person has been told why not. */
+    fun addRoom(name: String, done: (String?) -> Unit) {
+        scope.launch {
+            val made = runCatching { mailbox.addRoom(name).getOrThrow() }
+            SwingUtilities.invokeLater {
+                made.onFailure { onToast(it.message ?: "Could not add that room") }
+                done(made.getOrNull())
+            }
+        }
+    }
 
     fun removeRoom(name: String) = mailbox.removeRoom(name)
+
+    fun owns(room: String): Boolean = mailbox.owns(room)
+
+    fun bannedFrom(room: String): List<String> = mailbox.bannedFrom(room)
+
+    /** [show] is given why this device may not post in [room], or null if it may. */
+    fun whyNotPost(room: String, show: (String?) -> Unit) {
+        scope.launch {
+            val why = runCatching { mailbox.cannotPost(room) }.getOrNull()
+            SwingUtilities.invokeLater { show(why) }
+        }
+    }
+
+    fun ban(room: String, who: String) = act {
+        mailbox.banFromRoom(room, who).getOrThrow()
+        "Banned from " + Rooms.label(room)
+    }
+
+    fun unban(room: String, who: String) = act {
+        mailbox.unbanFromRoom(room, who)
+        "Ban lifted"
+    }
+
+    fun closeRoom(room: String, done: (Boolean) -> Unit) = act(done) {
+        mailbox.closeRoom(room).getOrThrow()
+        "Closed " + Rooms.label(room)
+    }
 
     fun addContact(code: String, done: (Boolean) -> Unit) = act(done) {
         "Added " + mailbox.addContactFromString(code, confirmed = true).getOrThrow().name

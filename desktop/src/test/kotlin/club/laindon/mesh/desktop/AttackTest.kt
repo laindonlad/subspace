@@ -56,6 +56,9 @@ class AttackTest {
         override var homeHubAt = 0L
         override var blockedAt = 0L
         override var rooms = ""
+        override var ownedRooms = ""
+        override var blockedDevices = ""
+        override var deviceId = ""
         override var copies = Mailbox.SHARES
         override var joinedAt = 0L
         override var seenVersion = 0

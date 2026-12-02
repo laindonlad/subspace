@@ -17,6 +17,14 @@ import java.text.Normalizer
  * No heading means General, so notices from before rooms still have a place, and an older app shows
  * the heading as text. There is no list of rooms on the mesh: a room is there for as long as a notice
  * in it is, plus whatever rooms the owner of this device has added ([Mailbox.addedRooms]).
+ *
+ * A room made from 0.16 on belongs to whoever made it, and its name carries their address:
+ *
+ *     Room: First aid @3f2a...
+ *
+ * Two people's "First aid" are then two rooms, and what the owner announces about theirs, who is
+ * banned and whether it is closed, is signed by them alone ([Wire.RoomRule], [Mailbox.roomRules]).
+ * General and the rooms from before belong to nobody. Show [label], never the name itself.
  */
 object Rooms {
 
@@ -55,10 +63,31 @@ object Rooms {
         }
     }
 
-    data class Room(val name: String, val count: Int, val latest: Long?, val unread: Int = 0)
+    data class Room(val name: String, val count: Int, val latest: Long?, val unread: Int = 0) {
+        val label: String get() = label(name)
+        val owner: String? get() = owner(name)
+    }
 
-    /** A name fit to show, or "" if there is nothing left of it. Names come off the air. */
-    fun clean(name: String): String {
+    private val OWNED = Regex("^(.*) @([0-9a-f]{32})$", RegexOption.DOT_MATCHES_ALL)
+
+    /** Whose room this is, or null for one that belongs to nobody. */
+    fun owner(room: String): String? = OWNED.find(room)?.groupValues?.get(2)
+
+    /** The room's name without its owner, to show. */
+    fun label(room: String): String = OWNED.find(room)?.groupValues?.get(1) ?: room
+
+    /** [owner]'s room of that name. */
+    fun owned(name: String, owner: String): String = cleanName(label(name)) + " @" + owner
+
+    /** A room fit to show and compare, or "" if there is nothing left of its name. Names come off the air. */
+    fun clean(room: String): String {
+        val owner = owner(room) ?: return cleanName(room)
+        val name = cleanName(label(room))
+        return if (name.isEmpty()) "" else "$name @$owner"
+    }
+
+    /** The name alone, whatever it says: one typed as "x @<address>" stays a name, and is cut to fit. */
+    fun cleanName(name: String): String {
         // Invisible characters would make two rooms that look the same.
         val visible = name.replace(SPACES, " ").filter {
             val type = Character.getType(it)
@@ -97,7 +126,7 @@ object Rooms {
     private fun splitRoom(body: String): Pair<String, String>? {
         val (raw, rest) = heading(HEADING, body) ?: return null
         // Too long to be a room's name, so it is somebody's sentence.
-        if (raw.trim().length > MAX_NAME) return null
+        if (label(raw).trim().length > MAX_NAME) return null
         val name = clean(raw).ifEmpty { return null }
         return (if (same(name, GENERAL)) GENERAL else name) to rest
     }

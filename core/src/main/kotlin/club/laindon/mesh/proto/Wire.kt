@@ -406,4 +406,92 @@ object Wire {
 
     private const val MAX_JSON_DEPTH = 16
     private const val MAX_JSON_WORD = 32
+
+    // ---- what a key announcement says besides the keys --------------------
+
+    /**
+     * A room somebody owns, as its owner says it is: who may not post in it, by address and by phone,
+     * and whether the owner has closed it. Nobody else can sign this, so nobody else can close the room.
+     */
+    class RoomRule(val name: String, val banned: Set<String>, val devices: Set<String>, val gone: Boolean)
+
+    /** [device] is blank where the platform has no lasting tag, or from an app without one. */
+    class KeyRegExtra(val device: String, val rooms: List<RoomRule>) {
+        companion object { val NONE = KeyRegExtra("", emptyList()) }
+    }
+
+    /** Rooms one person can own, and people banned from all of them together, so the announcement fits. */
+    const val MAX_OWNED_ROOMS = 10
+    const val MAX_BANNED = 100
+
+    /**
+     * The tag a phone is known by across reinstalls: a hash of what the platform says this device is
+     * (ANDROID_ID, or Windows' machine id), never that value itself. Blank if the platform says nothing.
+     */
+    fun deviceTag(platformId: String?): String =
+        if (platformId.isNullOrBlank()) ""
+        else CryptoBox.hex(CryptoBox.sha256(("subspace-device/1\n" + platformId).toByteArray(Charsets.UTF_8))).take(32)
+
+    /**
+     * signPk || boxPk || name, then a zero byte and the rest as JSON. The keys come first, as they always
+     * have, so the address can be checked against them before anything else is read.
+     */
+    fun keyRegBody(signPublic: ByteArray, boxPublic: ByteArray, name: String, extra: KeyRegExtra): ByteArray {
+        val json = JSONObject().apply {
+            if (extra.device.isNotBlank()) put("dev", extra.device)
+            if (extra.rooms.isNotEmpty()) put("rooms", JSONArray().apply { extra.rooms.forEach { put(roomJson(it)) } })
+        }
+        return signPublic + boxPublic + name.toByteArray(Charsets.UTF_8) + byteArrayOf(0) +
+            json.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    /** The name in a key announcement: what is after the keys, up to the zero byte if there is one. */
+    fun keyRegName(body: ByteArray): String {
+        val end = (64 until body.size).firstOrNull { body[it] == 0.toByte() } ?: body.size
+        return String(body, 64, end - 64, Charsets.UTF_8)
+    }
+
+    /** Whatever follows the name. Anything malformed is as good as nothing said. */
+    fun keyRegExtra(body: ByteArray): KeyRegExtra {
+        val end = (64 until body.size).firstOrNull { body[it] == 0.toByte() } ?: return KeyRegExtra.NONE
+        return try {
+            val o = json(body.copyOfRange(end + 1, body.size))
+            val device = o.optString("dev").takeIf { isMailboxId(it) }.orEmpty()
+            val arr = o.optJSONArray("rooms")
+            val rooms = if (arr == null) emptyList() else (0 until minOf(arr.length(), MAX_OWNED_ROOMS)).mapNotNull {
+                roomFrom(arr.optJSONObject(it) ?: return@mapNotNull null)
+            }
+            KeyRegExtra(device, rooms)
+        } catch (e: Exception) {
+            KeyRegExtra.NONE
+        }
+    }
+
+    fun roomJson(r: RoomRule): JSONObject = JSONObject().apply {
+        put("n", r.name)
+        if (r.banned.isNotEmpty()) put("ban", JSONArray(r.banned.sorted()))
+        if (r.devices.isNotEmpty()) put("devs", JSONArray(r.devices.sorted()))
+        if (r.gone) put("gone", true)
+    }
+
+    fun roomFrom(o: JSONObject): RoomRule? {
+        val name = o.optString("n").takeIf { it.isNotBlank() } ?: return null
+        fun ids(key: String): Set<String> {
+            val a = o.optJSONArray(key) ?: return emptySet()
+            return (0 until minOf(a.length(), MAX_BANNED)).map { a.optString(it) }.filter { isMailboxId(it) }.toSet()
+        }
+        return RoomRule(name, ids("ban"), ids("devs"), o.optBoolean("gone"))
+    }
+
+    /** The owner's own list, kept in settings, in the same JSON as it is announced. */
+    fun roomsFrom(text: String): List<RoomRule> = try {
+        if (text.isBlank()) emptyList() else {
+            val a = JSONArray(text)
+            (0 until a.length()).mapNotNull { roomFrom(a.getJSONObject(it)) }
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    fun roomsText(rooms: List<RoomRule>): String = JSONArray().apply { rooms.forEach { put(roomJson(it)) } }.toString()
 }

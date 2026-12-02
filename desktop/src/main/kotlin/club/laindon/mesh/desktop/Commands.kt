@@ -374,8 +374,9 @@ class Commands(private val node: DesktopNode) {
     fun noticeList(): List<MeshRecord> = runBlocking { mailbox.notices().first() }
 
     private fun rooms(): String = Rooms.list(noticeList(), mailbox.addedRooms).joinToString("\n") { room ->
-        pad(room.name, Rooms.MAX_NAME + 2) + pad(room.count.toString(), 6) +
-            (room.latest?.let { "latest " + stamp.format(Date(it)) } ?: "")
+        pad(room.label, Rooms.MAX_NAME + 2) + pad(room.count.toString(), 6) +
+            (room.latest?.let { "latest " + stamp.format(Date(it)) } ?: "") +
+            (room.owner?.let { "  kept by " + Identity.shortCodeFor(it) } ?: "")
     }
 
     private fun notices(room: String): String {
@@ -385,7 +386,7 @@ class Commands(private val node: DesktopNode) {
         return board.joinToString("\n") { r ->
             val post = Rooms.read(r)
             pad(stamp.format(Date(r.created)), 14) +
-                (if (room.isBlank()) "[" + post.room + "] " else "") + post.text +
+                (if (room.isBlank()) "[" + Rooms.label(post.room) + "] " else "") + post.text +
                 (if (r.verified) "" else "   [" + Rooms.NOT_VERIFIED + "]")
         }
     }
@@ -394,14 +395,15 @@ class Commands(private val node: DesktopNode) {
         val room = Rooms.clean(rest.substringBefore('|'))
         val text = rest.substringAfter('|', "").trim()
         if (room.isEmpty() || text.isEmpty()) return "post-to <room> | <what to put in it>"
-        val known = Rooms.list(noticeList(), mailbox.addedRooms).firstOrNull { Rooms.same(it.name, room) }
+        // By the name people see: an owned room is spelt with its owner's address, which nobody types.
+        val known = Rooms.list(noticeList(), mailbox.addedRooms).firstOrNull { Rooms.same(it.label, room) }
         return post(known?.name ?: room, text)
     }
 
     private fun post(room: String, text: String): String {
         if (text.isBlank()) return "post <what to put on the board>"
-        runBlocking { mailbox.postNotice(text, room) }
-        return "Posted in " + room + ". It is public, signed by this node, and spreads to every peer we meet."
+        runCatching { runBlocking { mailbox.postNotice(text, room) } }.onFailure { return "Not posted. " + it.message }
+        return "Posted in " + Rooms.label(room) + ". It is public, signed by this node, and spreads to every peer we meet."
     }
 
     // ---- radios ---------------------------------------------------------

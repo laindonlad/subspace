@@ -52,6 +52,9 @@ class MeshTest {
         override var homeHubAt = 0L
         override var blockedAt = 0L
         override var rooms = ""
+        override var ownedRooms = ""
+        override var blockedDevices = ""
+        override var deviceId = ""
         override var copies = Mailbox.SHARES
         override var joinedAt = 0L
         override var seenVersion = 0
@@ -1299,17 +1302,25 @@ class MeshTest {
     }
 
     @Test
-    fun `rooms are added once, kept and removed`() {
+    fun `rooms are added once, owned, and closed`() = runBlocking<Unit> {
         val ann = Node("ann")
-        assertEquals("First aid", ann.mailbox.addRoom(" First  aid ").getOrThrow())
-        assertEquals("First aid", ann.mailbox.addRoom("FIRST AID").getOrThrow())
+        val room = "First aid @" + ann.id
+        assertEquals(room, ann.mailbox.addRoom(" First  aid ").getOrThrow())
+        assertEquals(room, ann.mailbox.addRoom("FIRST AID").getOrThrow())
         assertEquals("General", ann.mailbox.addRoom("general").getOrThrow())
         assertTrue(ann.mailbox.addRoom(" \n ").isFailure)
-        assertEquals(listOf("First aid"), ann.mailbox.addedRooms)
-        ann.mailbox.removeRoom("first aid")
+        assertEquals(listOf(room), ann.mailbox.addedRooms)
+        ann.mailbox.removeRoom(room)
+        assertEquals(listOf(room), ann.mailbox.addedRooms, "an owned room is closed, not removed")
+        ann.mailbox.closeRoom(room).getOrThrow()
         assertEquals(emptyList(), ann.mailbox.addedRooms)
-        repeat(60) { ann.mailbox.addRoom("room $it") }
-        assertEquals(50, ann.mailbox.addedRooms.size)
+        // One added before rooms had owners can still be taken off the list.
+        ann.settings.rooms = "Old room"
+        assertEquals(listOf("Old room"), ann.mailbox.addedRooms)
+        ann.mailbox.removeRoom("old room")
+        assertEquals(emptyList(), ann.mailbox.addedRooms)
+        repeat(12) { ann.mailbox.addRoom("room $it") }
+        assertEquals(Wire.MAX_OWNED_ROOMS, ann.mailbox.addedRooms.size)
     }
 
     @Test

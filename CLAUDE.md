@@ -280,12 +280,31 @@ outbound record delivered and dropping any courier copy.
   like somebody else's message and hide it. It can wrongly say "held" (1 in 1,700, never the reverse),
   which delays a record to the next meeting. So never delete anything because a filter says a peer has it.
 - **Announcements (`keyreg`, `hub`) are reused**, not made afresh at each start. See `publishOnce`.
+- **A `keyreg` body is signPk || boxPk || name, a zero byte, then JSON** (`Wire.keyRegBody`, read only by
+  `Wire.keyRegName` / `keyRegExtra`): `dev`, this phone's tag, and `rooms`, what its owner says about the
+  rooms they own. It rides on the `keyreg` on purpose: that already goes to every phone, is replaced by a
+  newer one, and proves itself, so neither schema nor `:sim` had to learn a new kind. A name from an app
+  before 0.16 runs to the end of the body; 0.15 shows the JSON as part of the name until it is updated.
+- **The device tag is `Wire.deviceTag` of ANDROID_ID** (Windows: `MachineGuid`), a hash and never the value.
+  ANDROID_ID stays the same through uninstalling and installing again, which is the point: the user chose
+  it on 2 December 2026 so that a reinstall does not get round a block or a room ban, knowing it is a
+  lasting tag that follows a person about the mesh. It is the phone's own word: a rebuilt app can say
+  anything, and a factory reset changes it. So someone can claim another's tag to get them blocked with
+  themselves, which is why **a confirmed contact is never blocked by tag** (`blockSamePhone`), only by hand.
 - **`Wire.homeHubBytes()` is frozen** too.
 - **A notice's room is the first line of its signed body** (`Room: First aid`), and a reply's parent
   the next (`Re: <id>`), read and written only by `Rooms`. `Rooms.threads` trusts neither: a parent can be
   missing, in another room, or part of a circle, and four levels is enforced only by how it is shown. No heading is General. There is no column, no record kind and no room list on the mesh, so
   always show `Rooms.read(r).text`, never `r.text`. Rooms are sorted out after the query, hence the high
   `Mailbox.BOARD_LIMIT`. Rooms someone adds are a local setting; nobody is told until a notice is in one.
+- **A room made from 0.16 on belongs to whoever made it**, and its name carries their address
+  (`Room: First aid @<address>`, `Rooms.owned`); show `Rooms.label`, never the name. Only the owner's own
+  `keyreg` says who is banned from it (by address and by device tag) or that it is closed, so nobody else
+  can do either: another person's announcement about "First aid" is about their own room. A notice that a
+  rule forbids is dropped and stubbed at `ingest`, and `purgeRooms` drops what is already held whenever an
+  announcement arrives, since the rule and the notice come in either order. Closing takes the owner's own
+  notices too. General, and rooms from before, belong to nobody. Bans are public, unlike blocks: every app
+  has to know one to keep to it. `Wire.MAX_OWNED_ROOMS` and `MAX_BANNED` keep the `keyreg` inside 16 KB.
   `readAt` on a notice is local and set when its room is seen; your own start read, web posts do not.
 - **A device is sent no notice written before it joined.** `Settings.joinedAt` is stamped by
   `announce()` on first run, and only on a device holding nothing, so an install that predates the
@@ -298,7 +317,9 @@ outbound record delivered and dropping any courier copy.
 - **Blocking is about what the owner reads, never what the device carries.** It filters the inbox
   and own board (not the hub web page), and drops new mail *to us* with a stub and **no receipt**:
   someone blocked learns nothing. The `blocked` table is by address, since a sender need not be a
-  contact.
+  contact. Blocking also notes the phone's tag (`Settings.blockedDevices`), and any other address whose
+  `keyreg` says the same phone is blocked when it arrives, named "(same phone as ...)". A block is
+  private and a room ban public, so blocking never bans anyone from the owner's rooms.
 - **The block list leaves the device only inside the sealed `homehub` record to a confirmed hub**, so
   a carrier cannot tell a block from a home hub. The hub drops that mail (`refused` table) and stubs
   it, which looks like holding it. It is never passed to another hub, or to a friend.
@@ -502,13 +523,15 @@ Made while writing this code, and recorded in the README:
 4. No QR scanning on the PC, only pasting a contact code. Phones scan with `ScanActivity`.
 5. Fake identities are free, a Windows download
    fetched by hand is unsigned, and mail has no forward secrecy: a stolen key opens everything sent to it.
-6. Blocking is by address, and a new install is a new address. Club key signing is the real answer.
+6. Blocking and room bans follow the phone by its device tag, which is its own word: a rebuilt app, an
+   emulator or a factory reset gets round them. Club key signing is the real answer.
 7. No assisted mailboxes for people without a smartphone.
 
 **Outstanding, deferred by the user on 2 December 2026, from the security audit:** whether to build club
 key signing, which is the real answer to free fake identities (gap 1), and who may post on a hub's web
 page (anyone, anonymously, at present, within the limits in `HubWebServer`). Both are the user's to decide;
-raise them, do not settle them.
+raise them, do not settle them. Later the same day the user chose device tags (ANDROID_ID) and owned rooms
+for the reinstall and room-spam problems; club key signing is still open as the answer to fake identities.
 
 The open questions in the hand-off doc that are still open — message limits beyond the current
 16 KB, retention, distribution via Play, the DPIA for UK GDPR, and which LoRa network is active

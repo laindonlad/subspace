@@ -43,6 +43,24 @@ interface Settings {
     var rooms: String
 
     /**
+     * The rooms this device's owner owns, with who is banned from each, as `Wire.roomsText` writes them.
+     * This is the copy that counts: the announcement is made from it.
+     */
+    var ownedRooms: String
+
+    /**
+     * Phones blocked along with an address, one to a line as "tag address": the tag, and whoever was
+     * blocked when it was learnt. A new install on the same phone is blocked when its announcement comes.
+     */
+    var blockedDevices: String
+
+    /**
+     * What this device is, for [club.laindon.mesh.proto.Wire.deviceTag]: on Android the ANDROID_ID, which
+     * stays the same when the app is reinstalled. Blank where the platform says nothing, as in tests.
+     */
+    val deviceId: String get() = ""
+
+    /**
      * When this device joined the mesh, in millis. It asks peers for no notice posted before
      * then, so arriving does not mean a month of other people's board. Zero means not yet
      * stamped; `Mailbox.announce` does that on first run.

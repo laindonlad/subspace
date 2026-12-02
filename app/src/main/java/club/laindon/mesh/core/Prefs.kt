@@ -1,6 +1,8 @@
 package club.laindon.mesh.core
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.provider.Settings.Secure
 
 /**
  * Android's [Settings]. Small enough to stay in SharedPreferences.
@@ -10,6 +12,14 @@ import android.content.Context
  */
 class Prefs(context: Context) : Settings {
     private val p = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    /**
+     * From Android 8 the same for this app on this phone until a factory reset, through uninstalling and
+     * installing again, because it goes with the signing key. Only ever sent as a hash (Wire.deviceTag).
+     */
+    @SuppressLint("HardwareIds")
+    override val deviceId: String =
+        runCatching { Secure.getString(context.applicationContext.contentResolver, Secure.ANDROID_ID) }.getOrNull().orEmpty()
 
     init {
         // A hub used to be able to say where it stood.
@@ -70,6 +80,14 @@ class Prefs(context: Context) : Settings {
         get() = p.getString(K_ROOMS, "") ?: ""
         set(v) = p.edit().putString(K_ROOMS, v).apply()
 
+    override var ownedRooms: String
+        get() = p.getString(K_OWNED_ROOMS, "") ?: ""
+        set(v) = p.edit().putString(K_OWNED_ROOMS, v).apply()
+
+    override var blockedDevices: String
+        get() = p.getString(K_BLOCKED_DEVICES, "") ?: ""
+        set(v) = p.edit().putString(K_BLOCKED_DEVICES, v).apply()
+
     override var joinedAt: Long
         get() = p.getLong(K_JOINED, 0L)
         set(v) = p.edit().putLong(K_JOINED, v).apply()
@@ -105,6 +123,8 @@ class Prefs(context: Context) : Settings {
         const val K_HOME_HUB_AT = "home_hub_at"
         const val K_BLOCKED_AT = "blocked_at"
         const val K_ROOMS = "rooms"
+        const val K_OWNED_ROOMS = "owned_rooms"
+        const val K_BLOCKED_DEVICES = "blocked_devices"
         const val K_JOINED = "joined_at"
         const val K_SEEN_VERSION = "seen_version"
         const val K_SEEN_VERSION_AT = "seen_version_at"

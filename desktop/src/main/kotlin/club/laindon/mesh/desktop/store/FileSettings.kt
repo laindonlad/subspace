@@ -160,6 +160,26 @@ class FileSettings(file: File) : PropertyFile(file, "Subspace node settings"), S
         get() = string(K_ROOMS, "")
         set(v) = set(K_ROOMS, v)
 
+    override var ownedRooms: String
+        get() = string(K_OWNED_ROOMS, "")
+        set(v) = set(K_OWNED_ROOMS, v)
+
+    override var blockedDevices: String
+        get() = string(K_BLOCKED_DEVICES, "")
+        set(v) = set(K_BLOCKED_DEVICES, v)
+
+    /**
+     * Windows' own id for this installation of Windows, which reinstalling Subspace does not change. Only
+     * ever sent as a hash (Wire.deviceTag). Blank anywhere it cannot be read.
+     */
+    override val deviceId: String by lazy {
+        runCatching {
+            com.sun.jna.platform.win32.Advapi32Util.registryGetStringValue(
+                com.sun.jna.platform.win32.WinReg.HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Cryptography", "MachineGuid",
+            )
+        }.getOrNull().orEmpty()
+    }
+
     override var joinedAt: Long
         get() = long(K_JOINED, 0L)
         set(v) = set(K_JOINED, v.toString())
@@ -226,6 +246,8 @@ class FileSettings(file: File) : PropertyFile(file, "Subspace node settings"), S
         const val K_HOME_HUB_AT = "home.hub.at"
         const val K_BLOCKED_AT = "blocked.at"
         const val K_ROOMS = "rooms"
+        const val K_OWNED_ROOMS = "rooms.owned"
+        const val K_BLOCKED_DEVICES = "blocked.devices"
         const val K_JOINED = "joined.at"
         const val K_SEEN_VERSION = "seen.version"
         const val K_SEEN_VERSION_AT = "seen.version.at"

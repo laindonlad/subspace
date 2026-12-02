@@ -72,7 +72,10 @@ anything else. Both Windows downloads keep the identity in `%LOCALAPPDATA%\Subsp
 - **Rooms.** The board is split into rooms, starting with General. Choose one to read, search and
   post in it, or add your own. A notice carries its room's name as the first line of its text
   (`Room: First aid`), so a room needs no setting up anywhere else: others see it when the first
-  notice in it arrives. Rooms only sort the board; every room is public.
+  notice in it arrives. Rooms only sort the board; every room is public to read.
+- **Rooms have owners.** A room you add is yours. Only you can **Close room** (for everyone) or **Ban**
+  somebody from posting in it, and everyone can see who is banned. A ban covers a new install of the app
+  on the same phone too. General, and rooms from before 0.16, belong to nobody.
 - **A new phone starts with today's board, not last month's.** Notices written before a phone joined
   are not sent to it, so a first meeting does not arrive as a month of other people's history with a
   buzz for every line of it. A hub still takes everything: it is the board the people with no app
@@ -89,7 +92,8 @@ anything else. Both Windows downloads keep the identity in `%LOCALAPPDATA%\Subsp
 - **Block list.** Anyone can write to you unless you block them: **Block** is next to **Delete** on their
   messages and notices, and **Me tab → Blocked** undoes it. Their mail is thrown
   away and never answered, and they are not told. Hubs you have confirmed are, so they can drop it
-  before it travels any further.
+  before it travels any further. Reinstalling the app does not get round it: the phone is blocked too,
+  unless it is somebody you have confirmed.
 - **A web page in hub mode.** The hub serves a plain HTML noticeboard over its own Wi-Fi, for
   iPhones and for anyone without the app. It also answers "is there post waiting for LDN-XXXX?",
   which is all it honestly can answer, since it cannot decrypt anything.
@@ -422,7 +426,9 @@ lets two phones that have never met exchange mail at all.
   install, so neither goes stale on its own. But a hub that has not been updated for months is
   handing out a months-old app, and the page names the version so people can see which.
 - **Anyone can call their phone a hub**, which is why home hubs have to be confirmed by hand.
-- **Blocking is by address.** Someone who reinstalls the app has a new one.
+- **Blocking and room bans follow the phone, by its own word.** Each app announces a hash of its phone's
+  ANDROID_ID, which survives reinstalling. A modified app, an emulator or a factory reset gets round it,
+  and it is a lasting tag that follows a person about the mesh.
 - **Tests stop short of the radios.** `./gradlew :desktop:test` covers the mailbox, exchange,
   routing, crypto and stream framing, not the Android database upgrades.
 - **Not field-tested.** All four modules compile and lint passes, but no message has yet been

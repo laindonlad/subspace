@@ -129,6 +129,7 @@ class Mailbox(
     suspend fun postNotice(
         text: String, room: String = Rooms.GENERAL, ttlDays: Int = 7, own: Boolean = true, re: String? = null,
     ): MeshRecord {
+        cannotPost(room)?.let { throw IllegalStateException(it) }
         val body = Rooms.body(room, text, re)
         val r = signed(
             to = MeshRecord.BROADCAST,
@@ -146,40 +147,191 @@ class Mailbox(
         return r
     }
 
-    /** Rooms added here, which stay listed while empty. Nobody else sees one until it has a notice. */
-    val addedRooms: List<String> get() = prefs.rooms.lines().filter { it.isNotBlank() }
+    /**
+     * Rooms listed here even while empty: every room this device owns that is still open, and any
+     * added here before rooms had owners. Nobody else sees one until it has a notice.
+     */
+    val addedRooms: List<String> get() {
+        val mine = ownedRooms.filter { !it.gone }.map { Rooms.owned(it.name, mailboxId) }
+        val added = prefs.rooms.lines().filter { it.isNotBlank() }
+        return mine + added.filter { a -> mine.none { Rooms.same(it, a) } }
+    }
 
-    /** @return the room's name as it will be shown. */
-    fun addRoom(name: String): Result<String> {
-        val room = Rooms.clean(name)
-        val have = addedRooms
-        val already = (have + Rooms.GENERAL).firstOrNull { Rooms.same(it, room) }
+    /**
+     * A new room, which belongs to this device's owner: only they can close it or ban anyone from it.
+     * Asking for one already owned opens it again if it was closed.
+     *
+     * @return the room as it will be listed.
+     */
+    suspend fun addRoom(name: String): Result<String> {
+        val label = Rooms.cleanName(name)
+        val owned = ownedRooms
+        val was = owned.firstOrNull { Rooms.same(it.name, label) }
         return when {
-            room.isEmpty() -> Result.failure(IllegalArgumentException("A room needs a name"))
-            already != null -> Result.success(already)
-            have.size >= MAX_ADDED_ROOMS -> Result.failure(
-                IllegalStateException("You have added $MAX_ADDED_ROOMS rooms. Remove an empty one first.")
+            label.isEmpty() -> Result.failure(IllegalArgumentException("A room needs a name"))
+            Rooms.same(label, Rooms.GENERAL) -> Result.success(Rooms.GENERAL)
+            was != null && !was.gone -> Result.success(Rooms.owned(was.name, mailboxId))
+            owned.count { !it.gone } >= Wire.MAX_OWNED_ROOMS -> Result.failure(
+                IllegalStateException("You own ${Wire.MAX_OWNED_ROOMS} rooms. Close one first.")
             )
             else -> {
-                prefs.rooms = (have + room).joinToString("\n")
-                Result.success(room)
+                // A closed one is opened afresh: who was banned from it went when it closed.
+                val room = Wire.RoomRule(was?.name ?: label, emptySet(), emptySet(), false)
+                val others = owned.filter { it !== was }
+                // Closed ones are kept, so that the closing goes on being announced, while there is room.
+                val keep = others.filter { !it.gone } + others.filter { it.gone }
+                    .take(Wire.MAX_OWNED_ROOMS - 1 - others.count { !it.gone })
+                saveOwned(keep + room)
+                Result.success(Rooms.owned(room.name, mailboxId))
             }
         }
     }
 
-    /** Stop listing a room while it is empty. Nothing in it is deleted. */
+    /** Stop listing a room while it is empty. Nothing in it is deleted. Not for a room this device owns. */
     fun removeRoom(name: String) {
-        prefs.rooms = addedRooms.filterNot { Rooms.same(it, name) }.joinToString("\n")
+        prefs.rooms = prefs.rooms.lines().filter { it.isNotBlank() && !Rooms.same(it, name) }.joinToString("\n")
+    }
+
+    // ---- owned rooms ----------------------------------------------------
+
+    private val ownedRooms: List<Wire.RoomRule> get() = Wire.roomsFrom(prefs.ownedRooms)
+
+    private suspend fun saveOwned(rooms: List<Wire.RoomRule>) {
+        prefs.ownedRooms = Wire.roomsText(rooms)
+        publishKeyReg()
+        purgeRooms()
+        onQueued()
+    }
+
+    /** This device as its key announcement tells it, so that a reinstall can be known for the same phone. */
+    val deviceTag: String get() = Wire.deviceTag(prefs.deviceId)
+
+    /** Whether this device's owner owns [room]. */
+    fun owns(room: String): Boolean = Rooms.owner(room) == mailboxId
+
+    /**
+     * What [owner] says about each of their rooms, by [Rooms.key] of its name. Empty until their
+     * announcement arrives, and until then their rooms are open to all.
+     */
+    suspend fun roomRules(owner: String): Map<String, Wire.RoomRule> {
+        val rules = if (owner == mailboxId) ownedRooms else announced(owner).rooms
+        return rules.associateBy { Rooms.key(it.name) }
+    }
+
+    /** The newest key announcement [who] has made that is here, and what it says besides the keys. */
+    private suspend fun announced(who: String): Wire.KeyRegExtra {
+        if (who == mailboxId) return Wire.KeyRegExtra(deviceTag, ownedRooms)
+        val r = records.ownOfKind(who, MeshRecord.KIND_KEYREG, System.currentTimeMillis()).maxByOrNull { it.created }
+            ?: return Wire.KeyRegExtra.NONE
+        return Wire.keyRegExtra(r.body)
+    }
+
+    /** The phone [who] says they are on, or blank. Their own word: see [blockSamePhone]. */
+    suspend fun deviceOf(who: String): String = announced(who).device
+
+    /** Why [who] may not post in [room], or null if they may. */
+    suspend fun cannotPost(room: String, who: String = mailboxId): String? {
+        val owner = Rooms.owner(room) ?: return null
+        val rule = roomRules(owner)[Rooms.key(Rooms.label(room))] ?: return null
+        if (rule.gone) return if (who == owner) "You closed this room. Add it again to open it." else "Its owner has closed this room."
+        if (who == owner) return null
+        val device = deviceOf(who)
+        if (who in rule.banned || (device.isNotEmpty() && device in rule.devices)) {
+            return "The owner of this room has stopped you posting in it."
+        }
+        return null
+    }
+
+    /** People the owner has banned from a room of theirs, by address. */
+    fun bannedFrom(room: String): List<String> {
+        if (!owns(room)) return emptyList()
+        return ownedRooms.firstOrNull { Rooms.same(it.name, Rooms.label(room)) }?.banned?.sorted().orEmpty()
     }
 
     /**
-     * Our own key announcement: body is signPk || boxPk || name. Anyone can check that the
-     * mailbox ID really is the hash of those keys, so a key reaches people without a directory.
-     * A registrar's signature over the same record is what later turns this into a vouched identity.
+     * Stop [who] posting in a room this device owns, on the phone they are using as well as the address:
+     * a reinstall is the same phone. What they have posted there goes, here and wherever the announcement
+     * reaches. Public, unlike blocking, because everybody's app has to know it to keep to it.
+     */
+    suspend fun banFromRoom(room: String, who: String): Result<Unit> {
+        if (!owns(room)) return Result.failure(IllegalStateException("Only the owner of a room can ban anyone from it."))
+        if (who == mailboxId) return Result.failure(IllegalArgumentException("That is you."))
+        val owned = ownedRooms
+        val rule = owned.firstOrNull { Rooms.same(it.name, Rooms.label(room)) && !it.gone }
+            ?: return Result.failure(IllegalStateException("This device no longer has that room."))
+        if (owned.sumOf { it.banned.size } >= Wire.MAX_BANNED) {
+            return Result.failure(IllegalStateException("You have banned ${Wire.MAX_BANNED} people. Lift a ban first."))
+        }
+        val device = deviceOf(who).takeIf { it.isNotEmpty() && it != deviceTag }
+        val now = Wire.RoomRule(rule.name, rule.banned + who, rule.devices + listOfNotNull(device), false)
+        saveOwned(owned.map { if (it === rule) now else it })
+        return Result.success(Unit)
+    }
+
+    suspend fun unbanFromRoom(room: String, who: String) {
+        if (!owns(room)) return
+        val device = deviceOf(who)
+        saveOwned(ownedRooms.map {
+            if (!Rooms.same(it.name, Rooms.label(room))) it
+            else Wire.RoomRule(it.name, it.banned - who, it.devices - device, it.gone)
+        })
+    }
+
+    /**
+     * Close a room this device owns, for everybody: it leaves every list, and what is in it goes as the
+     * announcement reaches each phone. Only its owner can, because only they can sign that.
+     */
+    suspend fun closeRoom(room: String): Result<Unit> {
+        if (!owns(room)) return Result.failure(IllegalStateException("Only the owner of a room can close it."))
+        saveOwned(ownedRooms.map {
+            if (Rooms.same(it.name, Rooms.label(room))) Wire.RoomRule(it.name, emptySet(), emptySet(), true) else it
+        })
+        return Result.success(Unit)
+    }
+
+    /**
+     * Drop what owners have closed or banned, and stub it so that nobody hands it back. Run whenever an
+     * announcement arrives, since the rule and the notice can come in either order.
+     */
+    private suspend fun purgeRooms() {
+        val rules = HashMap<String, Map<String, Wire.RoomRule>>()
+        val devices = HashMap<String, String>()
+        records.noticesNow(System.currentTimeMillis(), BOARD_LIMIT).forEach { r ->
+            if (!allowed(r, rules, devices)) finish(r.id)
+        }
+        // A closed room comes off the list of rooms added here as well.
+        val added = prefs.rooms.lines().filter { it.isNotBlank() }
+        val kept = added.filter { room ->
+            val owner = Rooms.owner(room) ?: return@filter true
+            owner == mailboxId || roomRules(owner)[Rooms.key(Rooms.label(room))]?.gone != true
+        }
+        if (kept.size != added.size) prefs.rooms = kept.joinToString("\n")
+    }
+
+    private suspend fun allowed(
+        r: MeshRecord,
+        rules: MutableMap<String, Map<String, Wire.RoomRule>> = HashMap(),
+        devices: MutableMap<String, String> = HashMap(),
+    ): Boolean {
+        val room = Rooms.read(r).room
+        val owner = Rooms.owner(room) ?: return true
+        val rule = rules.getOrPut(owner) { roomRules(owner) }[Rooms.key(Rooms.label(room))] ?: return true
+        // Closing takes everything, the owner's own notices with the rest.
+        if (rule.gone) return false
+        if (r.from == owner) return true
+        if (r.from in rule.banned) return false
+        if (rule.devices.isEmpty()) return true
+        return devices.getOrPut(r.from) { deviceOf(r.from) }.let { it.isEmpty() || it !in rule.devices }
+    }
+
+    /**
+     * Our own key announcement: signPk || boxPk || name, then the phone this is and the rooms we own
+     * ([Wire.keyRegBody]). Anyone can check that the mailbox ID really is the hash of those keys, so a key
+     * reaches people without a directory, and only we can sign what it says about our rooms.
      */
     private suspend fun publishKeyReg() {
         val name = prefs.displayName.ifBlank { me.shortCode }
-        val body = me.signPublic + me.boxPublic + name.toByteArray(Charsets.UTF_8)
+        val body = Wire.keyRegBody(me.signPublic, me.boxPublic, name, Wire.KeyRegExtra(deviceTag, ownedRooms))
         publishOnce(MeshRecord.KIND_KEYREG, body, name, KEYREG_TTL_MS, RENEW_KEYREG_MS)
     }
 
@@ -492,6 +644,12 @@ class Mailbox(
             return Ingest.DROPPED
         }
 
+        // A room's owner has closed it, or stopped this person posting in it: not kept, and not carried.
+        if (incoming.kind == MeshRecord.KIND_NOTICE && !allowed(incoming)) {
+            finish(incoming.id)
+            return Ingest.DROPPED
+        }
+
         if (mine && incoming.kind == MeshRecord.KIND_HOMEHUB) {
             // It proves itself, and may be what brings the key its envelope is signed with.
             acceptHomeHub(incoming)
@@ -544,7 +702,7 @@ class Mailbox(
         if (r.body.size < 64) return Ingest.REJECTED
         val signPk = r.body.copyOfRange(0, 32)
         val boxPk = r.body.copyOfRange(32, 64)
-        val name = cleanName(String(r.body, 64, r.body.size - 64, Charsets.UTF_8))
+        val name = cleanName(Wire.keyRegName(r.body))
 
         if (Identity.mailboxIdFor(signPk, boxPk) != r.from) return Ingest.REJECTED
         if (!CryptoBox.verify(Wire.canonicalBytes(r), r.sig, signPk)) return Ingest.REJECTED
@@ -563,6 +721,15 @@ class Mailbox(
         } else if (records.byId(r.id) != null) { // not if a newer one is already here
             renamed(known, name)?.let { contacts.put(it) }
             seen(known, r.created)
+        }
+        if (records.byId(r.id) != null) {
+            // A new install on a phone that was blocked is blocked too.
+            val device = Wire.keyRegExtra(r.body).device
+            val because = blockedDevices()[device]
+            if (device.isNotEmpty() && because != null && blockSamePhone(device, because) > 0) {
+                restateBlocked(System.currentTimeMillis())
+            }
+            purgeRooms()
         }
         return Ingest.NEW
     }
@@ -665,6 +832,7 @@ class Mailbox(
         dropSuperseded()
         forget(now)
         announce()
+        purgeRooms()
         var dropped = 0
         dropped += letGo(now)
         dropped += shed()
@@ -860,6 +1028,13 @@ class Mailbox(
         if (id == mailboxId || id == MeshRecord.BROADCAST) return
         val name = contacts.byId(id)?.name ?: runCatching { Identity.shortCodeFor(id) }.getOrDefault(id)
         contacts.block(Blocked(id, name, System.currentTimeMillis()))
+        // And the phone they are on, so that installing the app again does not undo it.
+        val device = deviceOf(id)
+        if (device.isNotEmpty() && device != deviceTag) {
+            prefs.blockedDevices = (prefs.blockedDevices.lines().filter { it.isNotBlank() && !it.startsWith("$device ") } +
+                "$device $id").joinToString("\n")
+            blockSamePhone(device, id)
+        }
         // Whatever of ours has not left yet is not for them now: where we collect, and receipts.
         val now = System.currentTimeMillis()
         records.ownOfKind(mailboxId, MeshRecord.KIND_RECEIPT, now).filter { it.to == id }.forEach { finish(it.id) }
@@ -868,7 +1043,33 @@ class Mailbox(
 
     suspend fun unblock(id: String) {
         contacts.unblock(id)
+        prefs.blockedDevices = prefs.blockedDevices.lines().filter { it.isNotBlank() && !it.endsWith(" $id") }
+            .joinToString("\n")
         restateBlocked(System.currentTimeMillis())
+    }
+
+    /** Blocked phones, tag to the address that was blocked when it was learnt. */
+    private fun blockedDevices(): Map<String, String> = prefs.blockedDevices.lines()
+        .mapNotNull { line -> line.split(' ').takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
+
+    /**
+     * Block every other address that says it is on [device], as [because] does. A phone's tag is its own
+     * word, so somebody could claim another's to get them blocked along with themselves; a contact the
+     * owner has confirmed in person is therefore never blocked this way, only by hand.
+     *
+     * @return how many were blocked.
+     */
+    private suspend fun blockSamePhone(device: String, because: String): Int {
+        val blocked = contacts.blockedNow().map { it.mailboxId }.toSet()
+        val was = contacts.byId(because)?.name ?: runCatching { Identity.shortCodeFor(because) }.getOrDefault("")
+        var n = 0
+        for (c in contacts.allNow()) {
+            if (c.mailboxId == mailboxId || c.mailboxId in blocked || c.confirmed) continue
+            if (deviceOf(c.mailboxId) != device) continue
+            contacts.block(Blocked(c.mailboxId, c.name + " (same phone as " + was + ")", System.currentTimeMillis()))
+            n++
+        }
+        return n
     }
 
     /** Tell our hubs the list as it now is, instead of anything older still waiting to go. */
@@ -1133,7 +1334,6 @@ class Mailbox(
          */
         const val BOARD_LIMIT = 1_000
 
-        private const val MAX_ADDED_ROOMS = 50
 
         /** How much of other people's mail a hub pushes onto a passing phone in one meeting. */
         const val COURIER_HANDOFF = 255
