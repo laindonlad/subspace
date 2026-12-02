@@ -30,9 +30,9 @@ import java.util.concurrent.atomic.AtomicInteger
  *               mean a month of other people's board, and which app build it is running, which is
  *               how a device with no internet finds out that a newer one is going round.
  *      proof  - "and this is me, now": a signature over both hellos, so a recording of one is no use.
- *               Everything after it is encrypted, with keys made for this meeting. From revision 4.
- *   2. have   - what we already hold, as a filter, so nothing is sent twice. A peer too old for that
- *               gets the ids, in as many pages as it takes.
+ *               Everything after it is encrypted, with keys made for this meeting. A peer that
+ *               cannot prove itself, an app from before 0.13, is not met at all.
+ *   2. have   - what we already hold, as a filter, so nothing is sent twice.
  *   3. prog   - part delivery: how near home a copy of something we both hold has got.
  *   4. routes - to a phone, where our mail is heading; it answers "carry" with the places it is
  *               nearer to. Skipped when there is nothing to ask about.
@@ -76,12 +76,10 @@ class SyncEngine(
         var cipher: LinkCipher? = null
         var peerMailbox: String? = null
         var peerIsHub: Boolean = peer.isHub
-        var revision = 1
         /** The peer's noticeboard cut-off, from its hello. Zero, as an older one sends, is none. */
         var peerSince = 0L
         var peerNonce = ByteArray(0)
-        val listed = HashSet<String>()
-        var theirs: Held = Held { it in listed }
+        var theirs: Held = Held { false }
         var haveComplete = false
         var load: Mailbox.Load? = null
         var mailIn = 0
@@ -215,7 +213,7 @@ class SyncEngine(
             Wire.T_CARRY -> if (s.haveComplete) sendLoad(s, Wire.bandsFrom(json))
             Wire.T_DONE -> {
                 s.remoteDone = true
-                if (s.revision >= 2) send(s, Wire.bye()) else confirm(s)
+                send(s, Wire.bye())
                 closeIfFinished(s)
             }
             Wire.T_BYE -> {
@@ -257,14 +255,11 @@ class SyncEngine(
             return
         }
 
-        val v = json.optInt("v", 1)
-        if (revision >= Wire.PROOF) {
-            // What a device can do is signed, in its nonce, and what it has done before is remembered. So
-            // an older hello, or a newer one with the number changed, cannot be used to skip the proof.
-            if (v < Wire.PROOF && Wire.saysItProves(nonce)) return reject(s, "its hello has been altered")
-            if (v < Wire.PROOF && mailbox.contact(claimed)?.proven == true) return reject(s, "it did not prove itself")
+        // Every device proves itself now. One that cannot is an app from before 0.13, whose hellos can be
+        // replayed and whose mail can be re-signed, so it is not met at all.
+        if (minOf(json.optInt("v", 1), revision) < Wire.PROOF || !Wire.saysItProves(nonce)) {
+            return reject(s, "its app is older than 0.13")
         }
-        if (minOf(v, revision) < Wire.PROOF) return greet(s, claimed, signPk, boxPk, nonce, json)
 
         val meeting = runCatching { CryptoBox.unb64(json.getString("eph")) }.getOrNull()
         if (meeting == null || meeting.size != CryptoBox.KEY_BYTES) return reject(s, "no key for this meeting")
@@ -296,7 +291,6 @@ class SyncEngine(
         s.peerNonce = nonce
         s.peerMailbox = claimed
         s.peerIsHub = json.optString("mode") == "hub"
-        s.revision = minOf(json.optInt("v", 1), revision)
         s.peerSince = Wire.sinceFrom(json)
 
         // Which version the other device is running. Nothing in the exchange turns on it — that is
@@ -324,39 +318,24 @@ class SyncEngine(
         }
 
         mailbox.met(claimed, s.peerIsHub)
-        val held = mailbox.heldIds()
-        if (s.revision >= Wire.FILTERS) {
-            send(s, Wire.have(HeldFilter.of(held, HeldFilter.salt(s.nonce, nonce))))
-        } else {
-            Wire.have(held).forEach { send(s, it) }
-        }
+        send(s, Wire.have(HeldFilter.of(mailbox.heldIds(), HeldFilter.salt(s.nonce, nonce))))
     }
 
     private suspend fun onHave(s: Session, json: JSONObject) {
         val peerMailbox = s.peerMailbox ?: return // no hello yet: ignore
         if (s.haveComplete) return
-        if (json.has("bits")) {
-            val bits = runCatching { CryptoBox.unb64(json.getString("bits")) }.getOrNull() ?: return
-            s.theirs = HeldFilter.from(bits, HeldFilter.salt(s.peerNonce, s.nonce))
-        }
-        json.optJSONArray("ids")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                if (s.listed.size >= MAX_HAVE_IDS) break
-                s.listed.add(arr.optString(i))
-            }
-        }
-        if (json.optBoolean("more")) return
+        val bits = runCatching { CryptoBox.unb64(json.getString("bits")) }.getOrNull()
+            ?: return reject(s, "it did not say what it holds")
+        s.theirs = HeldFilter.from(bits, HeldFilter.salt(s.peerNonce, s.nonce))
         s.haveComplete = true
 
-        if (s.revision >= 2) {
-            val progress = mailbox.progressFor(peerMailbox, s.peerIsHub, s.theirs)
-            if (progress.isNotEmpty()) send(s, Wire.progress(progress))
-            if (!s.peerIsHub) {
-                val routes = mailbox.routesFor(peerMailbox, s.theirs)
-                if (routes.isNotEmpty()) {
-                    send(s, Wire.routes(routes)) // the load follows the answer
-                    return
-                }
+        val progress = mailbox.progressFor(peerMailbox, s.peerIsHub, s.theirs)
+        if (progress.isNotEmpty()) send(s, Wire.progress(progress))
+        if (!s.peerIsHub) {
+            val routes = mailbox.routesFor(peerMailbox, s.theirs)
+            if (routes.isNotEmpty()) {
+                send(s, Wire.routes(routes)) // the load follows the answer
+                return
             }
         }
         sendLoad(s, emptyMap())
@@ -398,7 +377,7 @@ class SyncEngine(
     }
 
     private fun closeIfFinished(s: Session) {
-        if (s.localDone && s.remoteDone && (s.peerBye || s.revision < 2)) {
+        if (s.localDone && s.remoteDone && s.peerBye) {
             // Out of the map first: the event below is when the UI counts who is linked.
             sessions.remove(s.peer.id, s)
             s.inbox.close()
@@ -420,9 +399,6 @@ class SyncEngine(
 
         /** Bytes heard and not yet dealt with. More than a whole meeting's records come to. */
         const val MAX_WAITING_BYTES = 12 * 1024 * 1024
-
-        /** And cannot fill our memory with a list of ids. */
-        const val MAX_HAVE_IDS = 20_000
 
         /** Long enough for a few hundred records over Bluetooth, short enough to free the radio. */
         const val SESSION_TIMEOUT_MS = 90_000L

@@ -11,6 +11,7 @@ import club.laindon.mesh.desktop.store.SqliteStore
 import club.laindon.mesh.desktop.ui.Pill
 import club.laindon.mesh.hub.HubWebServer
 import club.laindon.mesh.proto.Bound
+import club.laindon.mesh.proto.HeldFilter
 import club.laindon.mesh.proto.Wire
 import club.laindon.mesh.crypto.LinkCipher
 import club.laindon.mesh.sync.SyncEngine
@@ -88,17 +89,19 @@ class AttackTest {
 
     /** Signed by [signer], whatever it says about who it is from. */
     private fun record(
-        signer: Identity, to: String, kind: String, body: ByteArray, id: String = newId(),
+        signer: Identity, to: String, kind: String, body: ByteArray, id: String? = null,
         from: String = signer.mailboxId, created: Long = System.currentTimeMillis(), lasts: Long = 5 * DAY,
     ): MeshRecord {
         val expires = if (lasts == Long.MAX_VALUE) lasts else created + lasts
+        // A proper id unless the attack is about the id, so that what is refused is refused for the reason tested.
+        val id = id ?: Wire.idFor(to, from, created, expires, kind, body)
         return MeshRecord(
             id, to, from, created, expires, kind, body,
             signer.sign(Wire.canonicalBytes(id, to, from, created, expires, kind, body)),
         )
     }
 
-    /** As an app from before 0.13 says it: no proof, so what it can do has to be limited some other way. */
+    /** As an app from before 0.13 said it: no proof, and so refused now. */
     private fun hello(who: Identity, mode: String): JSONObject {
         val nonce = CryptoBox.randomBytes(16)
         return JSONObject(
@@ -111,19 +114,30 @@ class AttackTest {
         )
     }
 
-    private val nothingHeld = JSONObject().put("t", "have").put("ids", JSONArray()).toString()
+    private val nothingHeld = String(Wire.have(HeldFilter.of(emptyList(), ByteArray(32))))
 
-    private class Link(node: Node, advert: String) {
+    /**
+     * A hostile device on the other end of a real engine. It can prove who it is, as any device that holds
+     * its own keys can, and from then on its frames are sealed as an honest one's would be: what it says
+     * after that is what the attacks are about, and must not be stopped by the handshake instead.
+     */
+    private class Link(val node: Node, advert: String) {
         val heard = ConcurrentLinkedQueue<JSONObject>()
         val hungUp = AtomicInteger()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val theirHello = ConcurrentLinkedQueue<ByteArray>()
+        @Volatile private var cipher: LinkCipher? = null
         val engine: SyncEngine = SyncEngine(
             node.mailbox,
             object : Transport {
                 override val name = "test"
                 override fun start(advertiseAs: String, listener: Transport.Listener) = Unit
                 override fun stop() = Unit
-                override fun send(peerId: String, frame: ByteArray) { heard.add(Wire.parse(frame) ?: JSONObject().put("t", "sealed")) }
+                override fun send(peerId: String, frame: ByteArray) {
+                    if (theirHello.isEmpty()) theirHello.add(frame)
+                    val plain = if (LinkCipher.isSealed(frame)) cipher?.open(frame) else frame
+                    heard.add(plain?.let { Wire.parse(it) } ?: JSONObject().put("t", "sealed"))
+                }
                 override fun disconnect(peerId: String) { hungUp.incrementAndGet() }
             },
             scope,
@@ -134,11 +148,36 @@ class AttackTest {
             engine.onPeerConnected(Transport.Peer("x", advert, false, ""))
         }
 
-        fun send(frame: String) = engine.onFrame("x", frame.toByteArray())
+        /** Sealed once this side has proved itself. */
+        fun send(frame: String) = engine.onFrame("x", cipher?.seal(frame.toByteArray()) ?: frame.toByteArray())
+
+        /** Says it is [who], and proves it, with whatever [change] does to the hello on the way. */
+        fun prove(who: Identity, mode: String, change: (JSONObject) -> Unit = {}) {
+            val theirs = theirHello.first()
+            val eph = CryptoBox.newBoxKeys()
+            val nonce = Wire.newNonce(Wire.REVISION)
+            val json = JSONObject(String(Wire.hello(
+                who.mailboxId, who.signPublic, who.boxPublic, mode == "hub", nonce,
+                who.sign(Wire.helloBytes(who.mailboxId, nonce)), 0, 1, meeting = eph.public,
+            ))).also(change)
+            val hello = json.toString().toByteArray()
+            val mine = CryptoBox.sha256(hello)
+            val heardHash = CryptoBox.sha256(theirs)
+            engine.onFrame("x", hello)
+            val sig = who.sign(Wire.proofBytes(who.mailboxId, node.id, mine, heardHash))
+            val theirEph = CryptoBox.unb64(JSONObject(String(theirs)).getString("eph"))
+            val next = LinkCipher.of(eph.secret, theirEph, mine, heardHash)!!
+            engine.onFrame("x", Wire.proof(sig))
+            cipher = next
+        }
     }
 
-    private suspend fun attack(node: Node, vararg frames: String, advert: String = "P|X|x") {
+    private suspend fun attack(
+        node: Node, who: Identity, mode: String, vararg frames: String,
+        advert: String = "P|X|x", change: (JSONObject) -> Unit = {},
+    ) {
         val link = Link(node, advert)
+        link.prove(who, mode, change)
         frames.forEach { link.send(it) }
         delay(800)
         link.engine.onPeerLost("x")
@@ -168,7 +207,7 @@ class AttackTest {
         val me = identity()
         val frames = listOf(
             hello(me, "hub").toString().toByteArray(),
-            Wire.have(listOf(newId(), newId())).single(),
+            Wire.have(HeldFilter.of(listOf(newId(), newId()), ByteArray(32))),
             Wire.progress(mapOf(newId() to (1 to 5))), Wire.routes(mapOf(newId() to 2)), Wire.carry(emptyMap()),
             Wire.rec(record(me, MeshRecord.BROADCAST, "notice", "[[\"{'hello'}".toByteArray())), Wire.done(), Wire.bye(),
             // Android writes a slash with a backslash before it.
@@ -191,7 +230,7 @@ class AttackTest {
     fun `a peer that sends without end is hung up on`() = runBlocking<Unit> {
         val phone = Node("phone")
         val many = Link(phone, "")
-        many.send(hello(identity(), "personal").toString())
+        many.prove(identity(), "personal")
         repeat(1_500) { many.send("{\"t\":\"done\"}") }
         assertTrue(many.hungUp.get() >= 1, "too many frames")
         assertEquals(0, many.engine.connectedPeers)
@@ -216,24 +255,18 @@ class AttackTest {
         nodes.forEach { a -> nodes.forEach { if (a !== it) a.knows(it) } }
         val evil = Node("evil")
         bob.knows(evil)
-        // Its id is random, as an app before 0.13 made them; [an id has to match what it is on] is the rest.
-        val m = record(alice.me, bob.id, "mail", CryptoBox.seal("meet at noon".toByteArray(), bob.me.boxPublic))
-        alice.store.records.insertIfNew(m.copy(origin = MeshRecord.ORIGIN_SELF, verified = true))
+        val m = alice.write(bob, "meet at noon")
         courier.hears(m)
 
-        bob.hears(record(evil.me, bob.id, "mail", CryptoBox.seal("hi".toByteArray(), bob.me.boxPublic), id = m.id))
-        val receipt = bob.store.records.receiptsFor(m.id).single() // genuine, but it is Evil's
-        assertEquals(evil.id, receipt.to)
-        courier.hears(receipt)
-        alice.hears(receipt)
+        // An id is the hash of what it is on, so Evil's mail cannot have Alice's.
+        val reused = record(evil.me, bob.id, "mail", CryptoBox.seal(Bound.add("hi", evil.id).toByteArray(), bob.me.boxPublic), id = m.id)
+        assertEquals(Mailbox.Ingest.REJECTED, bob.hears(reused))
+        assertTrue(bob.store.records.receiptsFor(m.id).isEmpty())
+        // And an id of the kind made before 0.13, which nothing could check, is not taken at all.
+        val random = record(evil.me, bob.id, "mail", reused.body, id = newId())
+        assertEquals(Mailbox.Ingest.REJECTED, bob.hears(random))
+        assertEquals(Mailbox.Ingest.NEW, bob.hears(m))
         assertNotNull(courier.store.records.byId(m.id))
-        assertNull(alice.store.records.byId(m.id)!!.deliveredAt)
-
-        // Nor when it comes first.
-        val late = Node("late")
-        late.knows(bob)
-        late.hears(receipt)
-        assertEquals(Mailbox.Ingest.NEW, late.hears(m))
     }
 
     @Test
@@ -294,10 +327,15 @@ class AttackTest {
         val asMail = record(identity(), evil.id, "mail", told.body)
         assertEquals(Mailbox.Ingest.REJECTED, evil.hears(asMail))
 
-        // And what an older app wrote is still read.
-        val old = record(alice.me, bob.id, "mail", CryptoBox.seal("from 0.12".toByteArray(), bob.me.boxPublic))
-        assertEquals(Mailbox.Ingest.NEW, bob.hears(old))
-        assertTrue("from 0.12" in bob.mailbox.inbox().first().map { it.text })
+        // Nor can the name inside be left off: that is mail from before 0.13, or with the name cut away.
+        val body = CryptoBox.seal("from 0.12".toByteArray(), bob.me.boxPublic)
+        val now = System.currentTimeMillis()
+        val unnamed = record(alice.me, bob.id, "mail", body, created = now,
+            id = Wire.idFor(bob.id, alice.id, now, now + 5 * DAY, "mail", body))
+        assertEquals(Mailbox.Ingest.REJECTED, bob.hears(unnamed))
+        val named = CryptoBox.seal(Bound.add("from 0.13", alice.id).toByteArray(), bob.me.boxPublic)
+        assertEquals(Mailbox.Ingest.NEW, bob.hears(record(alice.me, bob.id, "mail", named, created = now,
+            id = Wire.idFor(bob.id, alice.id, now, now + 5 * DAY, "mail", named))), "the same, named, is taken")
     }
 
     @Test
@@ -307,7 +345,8 @@ class AttackTest {
         assertTrue(text.startsWith("hello") && text.drop(5).all { it == '\u200C' || it == '\u200D' })
         assertEquals("hello", Bound.read(text, me))
         assertNull(Bound.read(text, newId()))
-        assertEquals("hello\u200D", Bound.read("hello\u200D", me), "not one, so left alone")
+        assertNull(Bound.read("hello\u200D", me), "not one, so not taken")
+        assertNull(Bound.read("hello", me), "nobody named")
         assertEquals("", Bound.read(Bound.add("", me), me))
     }
 
@@ -371,7 +410,7 @@ class AttackTest {
     fun `a frame changed or added in between ends the meeting`() = runBlocking<Unit> {
         listOf<(Int, ByteArray, Int) -> List<ByteArray>>(
             { from, f, n -> listOf(if (from == 0 && n == 3) f.copyOf().also { it[it.size - 1] = (it.last() + 1).toByte() } else f) },
-            { from, f, n -> if (from == 0 && n == 3) listOf(Wire.have(listOf(newId())).single(), f) else listOf(f) },
+            { from, f, n -> if (from == 0 && n == 3) listOf(Wire.have(HeldFilter.of(listOf(newId()), ByteArray(32))), f) else listOf(f) },
             { from, f, n -> if (from == 0 && n == 3) emptyList() else listOf(f) }, // lost, so the next is out of turn
         ).forEach { between ->
             val alice = Node("alice")
@@ -421,18 +460,35 @@ class AttackTest {
     }
 
     @Test
-    fun `once proven, always asked to`() = runBlocking<Unit> {
+    fun `an app that cannot prove itself is not met at all`() = runBlocking<Unit> {
         val phone = Node("phone")
         val friend = Node("friend")
         phone.knows(friend)
-        phone.mailbox.proved(friend.id)
         val link = Link(phone, "P|X|x")
-        link.send(hello(friend.me, "hub").toString()) // as an older app would, which it once was
+        link.send(hello(friend.me, "hub").toString()) // as an app before 0.13 would
         link.send(nothingHeld)
         delay(800)
         assertEquals(1, link.hungUp.get())
+        assertEquals(listOf("hello"), link.heard.map { it.getString("t") }, "not even a proof is asked for")
         assertFalse(phone.contact(friend)!!.isHub)
         link.scope.cancel()
+
+        // Nor one that says it is new, and is not: the mark that it proves is inside its signature.
+        val faked = Link(phone, "P|X|x")
+        val nonce = CryptoBox.randomBytes(16)
+        faked.send(hello(friend.me, "hub").put("v", Wire.REVISION)
+            .put("nonce", CryptoBox.b64(nonce)).put("sig", CryptoBox.b64(friend.me.sign(Wire.helloBytes(friend.id, nonce))))
+            .toString())
+        delay(500)
+        assertEquals(1, faked.hungUp.get())
+        faked.scope.cancel()
+    }
+
+    @Test
+    fun `an id without the mark is from an older app, and refused`() = runBlocking<Unit> {
+        val phone = Node("phone")
+        val evil = identity()
+        assertEquals(Mailbox.Ingest.REJECTED, phone.hears(record(evil, MeshRecord.BROADCAST, "notice", "x".toByteArray(), id = newId())))
     }
 
     @Test
@@ -503,7 +559,7 @@ class AttackTest {
         me.knows(friend, confirmed = true)
         me.knows(ex)
         me.mailbox.block(ex.id)
-        attack(me, hello(friend.me, "hub").toString(), nothingHeld)
+        attack(me, friend.me, "hub", nothingHeld)
         assertTrue(me.contact(friend)!!.isHub)
         me.mailbox.announce()
         assertTrue(me.homeHubs().isEmpty())
@@ -523,7 +579,7 @@ class AttackTest {
         me.mailbox.setHomeHub(newId())
         me.mailbox.block(ex.id)
         assertFalse(ex.id in String(friend.me.open(me.homeHubs().single().body)!!))
-        attack(me, hello(friend.me, "hub").toString(), nothingHeld)
+        attack(me, friend.me, "hub", nothingHeld)
         me.mailbox.confirmContact(friend.id)
         assertTrue(ex.id in String(friend.me.open(me.homeHubs().single().body)!!))
     }
@@ -535,9 +591,9 @@ class AttackTest {
         val victim = Node("victim")
         val phone = Node("phone")
         val all = victim.me.signPublic + victim.me.boxPublic
-        val cut = hello(victim.me, "personal")
-            .put("signPk", CryptoBox.b64(all.copyOf(40))).put("boxPk", CryptoBox.b64(all.copyOfRange(40, 64)))
-        attack(phone, cut.toString(), nothingHeld)
+        attack(phone, victim.me, "personal", nothingHeld) {
+            it.put("signPk", CryptoBox.b64(all.copyOf(40))).put("boxPk", CryptoBox.b64(all.copyOfRange(40, 64)))
+        }
         assertNull(phone.contact(victim))
         val code = listOf("subspace", "1", victim.id, CryptoBox.b64(all.copyOf(40)), CryptoBox.b64(all.copyOfRange(40, 64)), "v")
         assertTrue(phone.mailbox.addContactFromString(code.joinToString(":"), true).isFailure)
@@ -557,7 +613,7 @@ class AttackTest {
         phone.hears(record(victim.me, MeshRecord.BROADCAST, "keyreg", all + "victim".toByteArray()))
         assertTrue(mended(), "announcement")
         spoil()
-        attack(phone, hello(victim.me, "personal").toString(), nothingHeld)
+        attack(phone, victim.me, "personal", nothingHeld)
         assertTrue(mended(), "meeting")
         spoil()
         phone.knows(victim, confirmed = true)
@@ -605,7 +661,7 @@ class AttackTest {
         val phone = Node("phone")
         val hub = Node("hub", hub = true)
         attack(
-            phone, hello(hub.me, "hub").toString(), nothingHeld,
+            phone, hub.me, "hub", nothingHeld,
             advert = "H|LDN-XXXX|Main‮gnp​\u001B[2J hub, and a great deal more than fits",
         )
         val name = phone.contact(hub)!!.name

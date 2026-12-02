@@ -28,7 +28,7 @@ object Wire {
     const val T_REC = "rec"
     const val T_DONE = "done"
 
-    // Added in revision 2. A revision 1 peer ignores frames it does not know.
+    // Added in revision 2.
     const val T_ROUTES = "routes"
     const val T_CARRY = "carry"
     const val T_PROGRESS = "prog"
@@ -37,23 +37,15 @@ object Wire {
     // Added in revision 4, and sealed from there on.
     const val T_PROOF = "proof"
 
-    /**
-     * Sent in hello. Below 2, or missing: no routing exchange, and no bye at the end. Below 3: what is
-     * held is listed id by id, not as a [HeldFilter].
-     */
+    /** Sent in hello. */
     const val REVISION = 4
 
-    /** From this revision a peer understands a [HeldFilter]. */
-    const val FILTERS = 3
-
     /**
-     * From this one each side signs both hellos, the other's included, before anything else is said, and
-     * the rest of the meeting is encrypted. A hello on its own can be recorded and played to somebody else.
+     * The oldest revision met at all, which is 0.13's. From it each side signs both hellos, the other's
+     * included, before anything else is said, and the rest of the meeting is encrypted. A hello on its
+     * own can be recorded and played to somebody else, so a peer below this is refused.
      */
     const val PROOF = 4
-
-    /** Ids in one have frame: 35 bytes each, inside [MAX_FRAME_BYTES] with room to spare. */
-    const val HAVE_PAGE = 800
 
     /** Entries in one routes, carry or progress frame, for the same reason. */
     const val ROUTES_PAGE = 100
@@ -140,7 +132,7 @@ object Wire {
      */
     fun wellFormed(r: MeshRecord): Boolean =
         isMailboxId(r.id) && isMailboxId(r.from) &&
-            (!r.id.startsWith(ID_MARK) || r.id == idFor(r.to, r.from, r.created, r.expires, r.kind, r.body)) &&
+            r.id == idFor(r.to, r.from, r.created, r.expires, r.kind, r.body) &&
             (isMailboxId(r.to) || r.to == MeshRecord.BROADCAST) &&
             r.kind.length in 1..MAX_KIND && r.kind.all { it in 'a'..'z' } &&
             r.body.size <= MAX_BODY_BYTES && r.sig.size == SIG_BYTES &&
@@ -154,9 +146,9 @@ object Wire {
     private const val MAX_LIFE_MS = 366L * 24 * 60 * 60 * 1000
 
     /**
-     * The id of something written now: a mark, then the hash of what it says. Ids used to be random, so
-     * anyone who had seen one could send something else under it first, and the real one was then taken
-     * for a copy. With the mark an id has to match. Without, it is from an older app. Frozen.
+     * The id of anything written: a mark, then the hash of what it says. Ids used to be random, so anyone
+     * who had seen one could send something else under it first, and the real one was then taken for a
+     * copy. An id has to match; one without the mark is from an app before 0.13 and is refused. Frozen.
      */
     fun idFor(to: String, from: String, created: Long, expires: Long, kind: String, body: ByteArray): String =
         ID_MARK + CryptoBox.hex(
@@ -309,22 +301,7 @@ object Wire {
     fun helloBytes(mailbox: String, nonce: ByteArray): ByteArray =
         ("hello/1\n" + mailbox + "\n" + CryptoBox.b64(nonce)).toByteArray(Charsets.UTF_8)
 
-    /**
-     * The ids we already hold, so the peer sends only what is new. As many frames as it takes: one
-     * would pass the frame limit at about 870 ids. All but the last say there is more.
-     */
-    fun have(ids: List<String>): List<ByteArray> {
-        val pages = ids.chunked(HAVE_PAGE).ifEmpty { listOf(emptyList()) }
-        return pages.mapIndexed { i, page ->
-            JSONObject().apply {
-                put("t", T_HAVE)
-                put("ids", JSONArray(page))
-                if (i < pages.lastIndex) put("more", true)
-            }.toString().toByteArray()
-        }
-    }
-
-    /** The same as a filter, in one frame, for a peer that understands it. */
+    /** The ids we already hold, as a filter, so the peer sends only what is new. */
     fun have(filter: HeldFilter): ByteArray = JSONObject().apply {
         put("t", T_HAVE)
         put("bits", CryptoBox.b64(filter.bits))

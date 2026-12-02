@@ -408,7 +408,8 @@ lets two phones that have never met exchange mail at all.
   is otherwise harmless. Neither has been tried on real hardware yet.
 - **Unverified senders are stored, not refused.** A courier has to carry mail from strangers, so
   a record whose sender is unknown is kept and shown as "sender not verified" instead of dropped.
-  Once a key arrives the signature is checkable, but the stored record is not re-verified.
+  Once the key arrives the stored record is checked again: kept and marked verified if it was theirs,
+  dropped if it was not.
 - **No assisted mailboxes.** The web page can show that post is waiting, but staff cannot read or
   print it for someone without a smartphone.
 - **Passing the app on over Bluetooth has not been tried on real phones.** It hands the APK to
@@ -422,9 +423,9 @@ lets two phones that have never met exchange mail at all.
   handing out a months-old app, and the page names the version so people can see which.
 - **Anyone can call their phone a hub**, which is why home hubs have to be confirmed by hand.
 - **Blocking is by address.** Someone who reinstalls the app has a new one.
-- **Tests stop short of the radios.** `./gradlew :desktop:test` covers the mailbox, exchange and
-  routing, not the crypto, the stream framing or the Android database upgrades.
-- **Not field-tested.** All three modules compile and lint passes, but no message has yet been
+- **Tests stop short of the radios.** `./gradlew :desktop:test` covers the mailbox, exchange,
+  routing, crypto and stream framing, not the Android database upgrades.
+- **Not field-tested.** All four modules compile and lint passes, but no message has yet been
   carried between real devices.
 - **The PC node is Windows only.** `WinBluetooth.kt` calls Winsock and `BluetoothApis.dll` directly,
   and it is the single file that would need replacing to run the node on Linux — BlueZ over

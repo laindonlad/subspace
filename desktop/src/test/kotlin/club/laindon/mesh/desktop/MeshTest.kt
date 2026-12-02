@@ -118,7 +118,7 @@ class MeshTest {
             }
         }
         listOf(a, b).forEachIndexed { i, n ->
-            // The second can be a version that does not know filters, or one not published yet.
+            // The second can be a version from before 0.13, or one not published yet.
             ends[i] = SyncEngine(
                 n.mailbox, side(i), scope,
                 revision = if (i == 1 && oldB) 2 else Wire.REVISION,
@@ -420,17 +420,6 @@ class MeshTest {
     }
 
     @Test
-    fun `have pages fit in a frame and carry every id`() {
-        val ids = List(2000) { CryptoBox.hex(CryptoBox.randomBytes(16)) }
-        val pages = Wire.have(ids)
-        assertTrue(pages.all { it.size <= Wire.MAX_FRAME_BYTES })
-        val back = pages.flatMap { p -> JSONObject(String(p)).getJSONArray("ids").map { it.toString() } }
-        assertEquals(ids, back)
-        assertEquals(listOf(true, true, false), pages.map { JSONObject(String(it)).optBoolean("more") })
-        assertEquals(1, Wire.have(emptyList()).size)
-    }
-
-    @Test
     fun `couriers get 255 and then the next ones`() = runBlocking<Unit> {
         val hub = Node("hub", hub = true)
         val ann = Node("ann")
@@ -485,13 +474,16 @@ class MeshTest {
         carol.knows(mallory)
         carol.mailbox.ingest(m.copy(text = null))
         val now = System.currentTimeMillis()
+        // A different time for each, or the genuine one would have the forgery's id and wait for the next meeting.
+        var at = now
         fun receipt(signer: Node, from: String): MeshRecord {
-            val id = CryptoBox.hex(CryptoBox.randomBytes(16))
             val body = m.id.toByteArray()
+            val created = at++
+            val id = Wire.idFor(ann.id, from, created, created + 99_999, MeshRecord.KIND_RECEIPT, body)
             val sig = signer.mailbox.me.sign(
-                Wire.canonicalBytes(id, ann.id, from, now, now + 99_999, MeshRecord.KIND_RECEIPT, body)
+                Wire.canonicalBytes(id, ann.id, from, created, created + 99_999, MeshRecord.KIND_RECEIPT, body)
             )
-            return MeshRecord(id, ann.id, from, now, now + 99_999, MeshRecord.KIND_RECEIPT, body, sig, ref = m.id)
+            return MeshRecord(id, ann.id, from, created, created + 99_999, MeshRecord.KIND_RECEIPT, body, sig, ref = m.id)
         }
         carol.mailbox.ingest(receipt(mallory, mallory.id))
         assertTrue(carol.holds(m.id), "somebody else's")
@@ -761,20 +753,18 @@ class MeshTest {
     }
 
     @Test
-    fun `an older version is listed ids, and both still sync`() = runBlocking<Unit> {
+    fun `a version that cannot prove itself is not met, and what is held goes as a filter`() = runBlocking<Unit> {
         val ann = Node("ann")
         val old = Node("old")
         val mail = write(ann, old)
         val reply = write(old, ann)
-        repeat(300) { ann.store.records.putStub(CryptoBox.hex(CryptoBox.randomBytes(16)), Long.MAX_VALUE) }
-        var lists = 0
-        var filters = 0
-        meet(ann, old, oldB = true) { f ->
-            val o = JSONObject(String(f))
-            if (o.getString("t") == Wire.T_HAVE) if (o.has("ids")) lists += 1 else filters += 1
-        }
-        assertEquals(2 to 0, lists to filters)
+        var haves = 0
+        meet(ann, old, oldB = true) { f -> if (Wire.parse(f)?.optString("t") == Wire.T_HAVE) haves++ }
+        assertEquals(0, haves)
+        assertFalse(old.holds(mail.id) || ann.holds(reply.id))
+        meet(ann, old)
         assertTrue(old.holds(mail.id) && ann.holds(reply.id))
+        repeat(300) { ann.store.records.putStub(CryptoBox.hex(CryptoBox.randomBytes(16)), Long.MAX_VALUE) }
         val bytes = Wire.have(HeldFilter.of(ann.mailbox.heldIds(), ByteArray(32))).size
         assertTrue(bytes < 1250, "$bytes")
     }
@@ -1056,9 +1046,9 @@ class MeshTest {
         val inner = mallory.mailbox.me.open(told.body)!!
         assertNotNull(Wire.homeHubFrom(inner))
         // Mallory passes Bob's genuine statement on, sealed to Ann.
-        val id = CryptoBox.hex(CryptoBox.randomBytes(16))
         val now = System.currentTimeMillis()
         val body = CryptoBox.seal(inner, ann.mailbox.me.boxPublic)
+        val id = Wire.idFor(ann.id, mallory.id, now, now + 99_999, MeshRecord.KIND_HOMEHUB, body)
         val sig = mallory.mailbox.me.sign(
             Wire.canonicalBytes(id, ann.id, mallory.id, now, now + 99_999, MeshRecord.KIND_HOMEHUB, body)
         )
@@ -1141,10 +1131,10 @@ class MeshTest {
      * genuine or a peer would drop it as forgery and the test would pass for the wrong reason.
      */
     private suspend fun oldNotice(n: Node, daysAgo: Long, text: String): MeshRecord {
-        val id = CryptoBox.hex(CryptoBox.randomBytes(16))
         val created = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(daysAgo)
         val expires = created + TimeUnit.DAYS.toMillis(30)
         val body = Rooms.body(Rooms.GENERAL, text).toByteArray()
+        val id = Wire.idFor(MeshRecord.BROADCAST, n.id, created, expires, MeshRecord.KIND_NOTICE, body)
         val r = MeshRecord(
             id, MeshRecord.BROADCAST, n.id, created, expires, MeshRecord.KIND_NOTICE, body,
             n.mailbox.me.sign(

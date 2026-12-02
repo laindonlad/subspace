@@ -8,9 +8,9 @@ package club.laindon.mesh.proto
  * phone's owner saying it, and a reply would quote it back to them. The writer's address is therefore
  * inside as well, where nobody carrying it can reach, and has to be the one on the outside.
  *
- * It is written after the text in two characters that show as nothing, because an app from before this
- * shows whatever is inside and has to go on being readable. There is no way to take it off, so it holds
- * from the first message; only what an older app wrote is without it. Frozen, like the signing bytes.
+ * It is written after the text in two characters that show as nothing, which is how 0.13 kept its mail
+ * readable by the apps before it. Mail without it is from one of those, or has been tampered with, and is
+ * refused. Frozen, like the signing bytes.
  */
 object Bound {
 
@@ -31,13 +31,10 @@ object Bound {
         }
     }
 
-    /** The text, if [from] wrote it or it does not say who did. Null if somebody else did. */
+    /** The text, if [from] wrote it. Null if somebody else did, or it does not say. */
     fun read(inside: String, from: String): String? {
-        if (inside.length < LENGTH) return inside
+        if (inside.length < LENGTH) return null
         val text = inside.substring(0, inside.length - LENGTH)
-        val tail = inside.substring(text.length)
-        if (tail.any { it != ZERO && it != ONE }) return inside
-        if (!MARK.indices.all { (tail[it] == ONE) == (MARK[it] == '1') }) return inside
-        return if (tail == add("", from)) text else null
+        return if (inside.substring(text.length) == add("", from)) text else null
     }
 }

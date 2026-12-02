@@ -206,7 +206,9 @@ class Mailbox(
     private suspend fun publishOnce(kind: String, body: ByteArray, text: String, ttl: Long, renew: Long) {
         val now = System.currentTimeMillis()
         val current = records.ownOfKind(mailboxId, kind, now).firstOrNull()
-        if (current != null && current.body.contentEquals(body) && current.expires > now + renew) return
+        // One made before 0.13 has an id nobody takes any more, so it is made again.
+        val usable = current != null && current.id.startsWith(Wire.ID_MARK)
+        if (usable && current!!.body.contentEquals(body) && current.expires > now + renew) return
         val r = signed(MeshRecord.BROADCAST, kind, body, ttl)
             .copy(text = text, origin = MeshRecord.ORIGIN_SELF, verified = true)
         records.insertIfNew(r)

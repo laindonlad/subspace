@@ -66,8 +66,9 @@ object StreamFraming {
         while (read < into.size) {
             val n = input.read(into, read, into.size - read)
             if (n < 0) {
+                // Between frames is a hang-up; part of the way into a header or a frame is a link that broke.
                 if (read == 0 && allowEofAtStart) return false
-                return false
+                throw EOFException("stream ended " + read + " bytes into " + into.size)
             }
             read += n
         }
