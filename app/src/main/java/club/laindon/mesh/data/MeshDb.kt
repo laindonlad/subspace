@@ -11,7 +11,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         MeshRecord::class, Contact::class, Stub::class, Handed::class, Blocked::class, Refused::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = false,
 )
 abstract class MeshDb : RoomDatabase() {
@@ -121,13 +121,19 @@ abstract class MeshDb : RoomDatabase() {
             }
         }
 
+        private val ADD_FORGOTTEN = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE contacts ADD COLUMN forgotten INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var instance: MeshDb? = null
 
         fun of(context: Context): MeshDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext, MeshDb::class.java, "mesh.db",
-            ).addMigrations(ADD_CONFIRMED, ADD_DELETED_AT, ADD_ROUTING, ADD_BLOCKED, ADD_REFUSED, ADD_SHARES, DROP_PLACE, ADD_FAVOURITE, ADD_HUB_CONFIRMED, ADD_PROVEN)
+            ).addMigrations(ADD_CONFIRMED, ADD_DELETED_AT, ADD_ROUTING, ADD_BLOCKED, ADD_REFUSED, ADD_SHARES, DROP_PLACE, ADD_FAVOURITE, ADD_HUB_CONFIRMED, ADD_PROVEN, ADD_FORGOTTEN)
                 // No destructive fallback: a migration forgotten here must stop the app, not wipe people's mail.
                 .build().also { instance = it }
         }

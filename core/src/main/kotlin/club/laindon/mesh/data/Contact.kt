@@ -45,6 +45,11 @@ data class Contact(
      * to: a hello recorded when it ran an older app must not pass for it. Local only, never transmitted.
      */
     @ColumnInfo(defaultValue = "0") val proven: Boolean = false,
+    /**
+     * Taken off the Write list by the owner: most often an old install of a phone that now has a new
+     * address. The keys stay, see People. Cleared when they are met again or write to us. Local only.
+     */
+    @ColumnInfo(defaultValue = "0") val forgotten: Boolean = false,
 ) {
     /** A hub the owner has vouched for as a hub: the only kind told who is blocked. */
     val trustedHub: Boolean get() = isHub && hubConfirmed && trusted
@@ -63,6 +68,6 @@ data class Contact(
         other.lastMet == lastMet && other.homeHubAt == homeHubAt &&
         other.favourite == favourite && other.lastSeen == lastSeen &&
         other.hubConfirmed == hubConfirmed &&
-        other.proven == proven
+        other.proven == proven && other.forgotten == forgotten
     override fun hashCode(): Int = mailboxId.hashCode()
 }

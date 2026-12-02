@@ -169,6 +169,38 @@ internal class FillRow(private val gap: Int = 12) : WidthAware() {
     }
 }
 
+/**
+ * Cells of one width, as many to a line as fit at [cell] or wider, so a narrow window gets one under
+ * another. Each line is as tall as its tallest cell, so cards side by side line up.
+ */
+internal class Grid(private val cell: Int, private val gap: Int = 12, private val lineGap: Int = 6) : WidthAware() {
+
+    private fun across(width: Int) = ((width + gap) / (cell + gap)).coerceAtLeast(1)
+
+    private fun lines(parent: Container, width: Int): Pair<Int, List<List<Component>>> {
+        val n = across(width)
+        return (width - gap * (n - 1)) / n to parent.components.filter { it.isVisible }.chunked(n)
+    }
+
+    override fun heightFor(parent: Container, width: Int): Int {
+        val i = parent.insets
+        val (w, lines) = lines(parent, width - i.left - i.right)
+        return i.top + i.bottom + lineGap * (lines.size - 1).coerceAtLeast(0) +
+            lines.sumOf { line -> line.maxOf { heightOf(it, w) } }
+    }
+
+    override fun layoutContainer(parent: Container) {
+        val i = parent.insets
+        val (w, lines) = lines(parent, parent.width - i.left - i.right)
+        var y = i.top
+        lines.forEach { line ->
+            val h = line.maxOf { heightOf(it, w) }
+            line.forEachIndexed { n, c -> c.setBounds(i.left + n * (w + gap), y, w, h) }
+            y += h + lineGap
+        }
+    }
+}
+
 /** The other way round: the first child at its natural size, the second in the rest. */
 internal class IconRow(private val gap: Int = 12) : WidthAware() {
 

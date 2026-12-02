@@ -297,6 +297,49 @@ class MeshTest {
     }
 
     @Test
+    fun `someone forgotten is off the list, even on a hub, until met again`() = runBlocking {
+        for (isHub in listOf(false, true)) {
+            val bob = Node("Bob", hub = isHub)
+            val alice = Node("Alice")
+            bob.knows(alice, confirmed = true)
+            bob.mailbox.setFavourite(alice.id, true)
+            bob.mailbox.forgetContact(alice.id)
+            assertEquals(emptyList(), offered(bob), "neither a tick nor a star keeps them")
+
+            // An old announcement passed on by somebody else is not them being about.
+            alice.mailbox.announce()
+            bob.mailbox.ingest(alice.store.records.ownOfKind(alice.id, MeshRecord.KIND_KEYREG, 0).single())
+            assertEquals(emptyList(), offered(bob))
+
+            // The keys stay: what they write still verifies, and writing brings them back.
+            assertEquals(Mailbox.Ingest.NEW, bob.mailbox.ingest(write(alice, bob)))
+            assertTrue(inbox(bob).single().verified)
+            assertEquals(listOf(alice.id), offered(bob), "wrote to us")
+            assertTrue(bob.store.contacts.byId(alice.id)!!.confirmed, "and still confirmed")
+
+            bob.mailbox.forgetContact(alice.id)
+            meet(alice, bob)
+            assertEquals(listOf(alice.id), offered(bob), "met")
+        }
+    }
+
+    @Test
+    fun `clearing people met nearby keeps the confirmed and the starred`() = runBlocking {
+        val bob = Node("Bob")
+        val (ann, cat, dan) = listOf("Ann", "Cat", "Dan").map { Node(it) }
+        ann.mailbox.announce()
+        listOf(ann, cat, dan).forEach { bob.knows(it) }
+        bob.mailbox.confirmContact(cat.id)
+        bob.mailbox.setFavourite(dan.id, true)
+        assertEquals(1, bob.mailbox.forgetMetNearby())
+        assertEquals(setOf(cat.id, dan.id), offered(bob).toSet())
+        assertEquals(0, bob.mailbox.forgetMetNearby(), "nothing left to clear")
+        assertTrue(bob.store.contacts.byId(ann.id) != null, "forgotten, not deleted")
+        meet(ann, bob)
+        assertEquals(setOf(ann.id, cat.id, dan.id), offered(bob).toSet())
+    }
+
+    @Test
     fun `carrying mail leaves no note of who wrote it, and a clock ahead does not count`() = runBlocking {
         val bob = Node("Bob")
         val alice = Node("Alice")

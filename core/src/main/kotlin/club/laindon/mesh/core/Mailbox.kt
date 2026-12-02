@@ -460,6 +460,8 @@ class Mailbox(
         // Not mail between other people: carrying that should leave no note of who was writing.
         val heard = mine || incoming.kind == MeshRecord.KIND_NOTICE || incoming.kind == MeshRecord.KIND_HUB
         if (sender != null && heard) seen(sender, incoming.created)
+        // Writing to us is as good as being met: whoever was forgotten is clearly still about.
+        if (sender != null && mine && incoming.kind == MeshRecord.KIND_MAIL && verified) remembered(sender)
         // Nobody is ever given more than half, so a larger claim is not to be believed.
         var stored = incoming.copy(
             // Only mail is the owner's to keep. Anything else sent here can be shed like the rest.
@@ -764,6 +766,7 @@ class Mailbox(
                 val known = contacts.byId(mailbox)
                 val c = known?.copy(
                     name = name, signPublic = signPk, boxPublic = boxPk, confirmed = known.confirmed || confirmed,
+                    forgotten = false,
                 ) ?: Contact(mailbox, name, signPk, boxPk, confirmed = confirmed)
                 contacts.put(c)
                 if (confirmed) hubConfirmed(c)
@@ -819,7 +822,22 @@ class Mailbox(
             )
         }
         seen(c, System.currentTimeMillis())
+        remembered(c)
         if (isHub && !c.isHub) publishHomeHub()
+    }
+
+    /**
+     * Off the Write list, most often an old install of a phone that has a new address now. Their keys
+     * stay, see [People]: what they signed still verifies and their receipts still count.
+     */
+    suspend fun forgetContact(id: String) = contacts.setForgotten(id, true)
+
+    /** Everyone met nearby and not confirmed or starred, off the list. Whoever is met again comes back. */
+    suspend fun forgetMetNearby(): Int =
+        contacts.allNow().filter { People.clearable(it) }.onEach { contacts.setForgotten(it.mailboxId, true) }.size
+
+    private suspend fun remembered(c: Contact) {
+        if (c.forgotten) contacts.setForgotten(c.mailboxId, false)
     }
 
     /** Offer this person first when writing. Nobody is told, and it confirms nothing. */

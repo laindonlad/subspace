@@ -178,6 +178,7 @@ interface ContactStore {
     // Each changes one column, so that neither undoes a change made elsewhere at the same moment.
     suspend fun setFavourite(mailboxId: String, on: Boolean)
     suspend fun noteSeen(mailboxId: String, at: Long)
+    suspend fun setForgotten(mailboxId: String, on: Boolean)
 
     // ---- the block list ----
 

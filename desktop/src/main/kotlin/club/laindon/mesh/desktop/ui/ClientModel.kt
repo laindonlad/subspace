@@ -1,6 +1,7 @@
 package club.laindon.mesh.desktop.ui
 
 import club.laindon.mesh.data.Blocked
+import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.MeshRecord
 import club.laindon.mesh.desktop.DesktopNode
@@ -180,6 +181,18 @@ internal class ClientModel(private val node: DesktopNode) {
     fun favourite(contact: Contact, on: Boolean) = act {
         mailbox.setFavourite(contact.mailboxId, on)
         null
+    }
+
+    fun forget(contact: Contact) = act {
+        mailbox.forgetContact(contact.mailboxId)
+        "Forgot " + contact.name + ", " + Identity.shortCodeFor(contact.mailboxId)
+    }
+
+    fun forgetMetNearby() = act {
+        when (val n = mailbox.forgetMetNearby()) {
+            1 -> "Took 1 person off the list."
+            else -> "Took $n people off the list."
+        }
     }
 
     /** Takes effect at once: there is no service to restart by hand here as there is on a phone. */

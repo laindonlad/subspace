@@ -334,6 +334,10 @@ outbound record delivered and dropping any courier copy.
   stay, or that person's signatures and receipts stop counting. Favourites and trusted contacts are
   always listed. Seen means met, or a public record or something to us from them; never mail being
   carried, which would leave a note of who was writing.
+- **Forgetting is a flag, not a delete** (`Contact.forgotten`), for the old address a reinstall leaves
+  behind. It takes anyone off the Write list, even a favourite, a trusted contact or on a hub, and is
+  cleared only by meeting them or verified mail to us, never by a `keyreg`: those are reused and passed
+  on for ever. A reinstall is never matched to the old entry by name, since anyone can use any name.
 - **A `keyreg` renames somebody already known**, unless the contact is trusted and has a real name: a
   ticked contact must not turn into somebody else. Blank or a bare code never replaces a name.
 - **A name is saved by a button and a confirmation**, never as it is typed, and that restarts the

@@ -60,7 +60,16 @@ private const val FAVOURITE_NOTE =
         " days is left off, unless you have starred or confirmed them."
 private const val FAVOURITE_NOTE_HUB =
     "Press the star beside someone to keep them here. A hub keeps no note of who it meets, so nobody " +
-        "is left off."
+        "is left off by age. Forget anyone you no longer need."
+
+private fun forgetQuestion(c: Contact): String =
+    "Forget " + c.name + ", " + shortOf(c.mailboxId) + "? They come off this list. Do this for an old " +
+        "install of a phone that now has a new address. If they are met again or write to you, they come back."
+private const val CLEAR_QUESTION =
+    "Take everyone met nearby and not confirmed or starred off this list? Whoever is met again comes back."
+
+/** The narrowest a person's card gets before the Write screen puts fewer to a line. */
+private const val PERSON_WIDTH = 420
 
 private const val NAME_QUESTION = "Save this name? It is announced to people nearby when the mesh is next started."
 private const val NAME_RESTARTS =
@@ -425,6 +434,7 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
         draw()
     }
     private val people = column(6)
+    private val clear = askButton("Clear people met nearby", Art.PEOPLE, CLEAR_QUESTION) { model.forgetMetNearby() }
     private val message = Field("Message", limit = MESSAGE_LIMIT, minRows = 4)
     private val count = label("0 / $MESSAGE_LIMIT characters")
     private val send: Pill = Pill("Queue message", filled = true, icon = Art.SEND) { submit() }
@@ -439,7 +449,7 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
             search,
             about,
             people,
-            inline(more),
+            inline(more, clear),
             message,
             count,
             inline(send),
@@ -501,6 +511,7 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
         search.isVisible = contacts.isNotEmpty()
         more.isVisible = !searching && !few
         more.text = if (all) "Show fewer" else "Show everyone (" + contacts.size + ")"
+        clear.isVisible = !searching && contacts.any { People.clearable(it) }
         val words = when {
             searching && People.search(contacts, search.value).isEmpty() -> "Nobody by that name."
             !searching && contacts.isNotEmpty() && contacts.none { it.favourite } ->
@@ -521,7 +532,7 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
             return
         }
         val listed = shown.take(MAX_SHOWN)
-        val rows = listed.flatMap { c ->
+        val cells = listed.map { c ->
             val chosen = c.mailboxId == selected
             val about = shortOf(c.mailboxId) + (if (c.isHub) " - hub" else "") + when {
                 c.clubSigned -> " - registered in person"
@@ -545,23 +556,33 @@ internal class WriteScreen(private val model: ClientModel) : Screen {
             }
             star.accessibleContext.accessibleName =
                 (if (c.favourite) "Remove from favourites: " else "Add to favourites: ") + c.name
-            val row = fillRow(choice, star)
-            if (chosen && c.toConfirm) listOf(row, confirmation(c)) else listOf(row)
+            fillRow(choice, star)
         }
+        val grid = JPanel(Grid(PERSON_WIDTH)).apply {
+            isOpaque = false
+            cells.forEach { add(it) }
+        }
+        // Under the grid rather than inside a card, which would stretch every card beside it.
+        val chosen = listed.firstOrNull { it.mailboxId == selected }?.let { details(it) }
         val rest = shown.size - listed.size
-        people.replaceWith(if (rest > 0) rows + note("and $rest more. Search to find them.") else rows)
+        people.replaceWith(
+            listOfNotNull(grid, chosen, if (rest > 0) note("and $rest more. Search to find them.") else null)
+        )
     }
 
-    private fun confirmation(c: Contact): JComponent = Card(6).apply {
-        add(
-            note(
-                "Anyone nearby can use any name. To confirm this is really them, ask them to " +
-                    "read out the address on their Me screen and check it against this one:"
+    private fun details(c: Contact): JComponent = Card(6).apply {
+        if (c.toConfirm) {
+            add(
+                note(
+                    "Anyone nearby can use any name. To confirm this is really them, ask them to " +
+                        "read out the address on their Me screen and check it against this one:"
+                )
             )
-        )
-        add(WrapText(Identity.groupedAddress(c.mailboxId), Type.MONO))
-        add(note(CONFIRM_TELLS))
-        add(inline(Pill("It matches") { model.confirmContact(c) }))
+            add(WrapText(Identity.groupedAddress(c.mailboxId), Type.MONO))
+            add(note(CONFIRM_TELLS))
+        }
+        val forget = askButton("Forget", Art.BIN, forgetQuestion(c)) { model.forget(c) }
+        add(if (c.toConfirm) inline(Pill("It matches") { model.confirmContact(c) }, forget) else inline(forget))
     }
 
     private companion object {

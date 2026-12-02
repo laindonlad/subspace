@@ -58,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
@@ -213,6 +214,7 @@ private fun MessageCard(
 
 // ---- write --------------------------------------------------------------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modifier) {
     val people by vm.people.collectAsStateWithLifecycle()
@@ -221,7 +223,8 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
     var search by remember { mutableStateOf("") }
     var everyone by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Contact?>(null) }
-    val selected = picked?.takeIf { p -> blocked.none { it.mailboxId == p.mailboxId } }
+    // Only while they are still listed: blocked or forgotten, nothing may go to them out of sight.
+    val selected = picked?.takeIf { p -> contacts.any { it.mailboxId == p.mailboxId } }
     val offered = remember(contacts, search, everyone, selected) {
         People.offer(contacts, search, everyone, selected?.mailboxId)
     }
@@ -231,6 +234,9 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
     val hasCamera = remember {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
     }
+
+    // As many people to a line as fit, so a tablet on its side is not one long column of names.
+    val across = ((LocalConfiguration.current.screenWidthDp - 32 + 8) / (PERSON_WIDTH + 8)).coerceAtLeast(1)
 
     LazyColumn(modifier.padding(horizontal = 16.dp)) {
         item { StatusStrip(vm) }
@@ -273,83 +279,45 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
             }
         }
 
-        items(offered, key = { it.mailboxId }) { contact ->
-            val chosen = selected?.mailboxId == contact.mailboxId
-            val scheme = MaterialTheme.colorScheme
-            Panel(
+        items(offered.chunked(across), key = { line -> line.first().mailboxId }) { line ->
+            Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp)
-                    .semantics { this.selected = chosen }
-                    .clickable {
-                        picked = contact
-                        search = ""
-                        everyone = false
-                    },
-                outline = if (chosen) scheme.primary else scheme.outlineVariant,
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Avatar(contact.mailboxId, contact.name, contact.trusted, contact.isHub)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            contact.name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (chosen) scheme.primary else Color.Unspecified,
-                        )
-                        Text(
-                            shortOf(contact.mailboxId) + (if (contact.isHub) " - hub" else "") + when {
-                                contact.clubSigned -> " - registered in person"
-                                contact.confirmed -> ""
-                                else -> " - met nearby, not confirmed"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconToggleButton(
-                        checked = contact.favourite,
-                        onCheckedChange = { vm.favourite(contact, it) },
-                        modifier = Modifier.semantics { contentDescription = "Favourite " + contact.name },
-                    ) {
-                        Glyph(
-                            if (contact.favourite) Art.STARRED else Art.STAR,
-                            size = 24.dp,
-                            tint = if (contact.favourite) scheme.primary else scheme.onSurfaceVariant,
-                        )
-                    }
+                line.forEach { contact ->
+                    PersonCard(
+                        contact = contact,
+                        chosen = selected?.mailboxId == contact.mailboxId,
+                        onPick = {
+                            picked = contact
+                            search = ""
+                            everyone = false
+                        },
+                        onStar = { vm.favourite(contact, it) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
                 }
-                if (chosen && contact.toConfirm) {
-                    Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-                        Text(
-                            "Anyone nearby can use any name. To confirm this is really them, ask " +
-                                "them to read out the address on their Me screen and check it " +
-                                "against this one:",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                        Text(
-                            Identity.groupedAddress(contact.mailboxId),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        )
-                        Text(CONFIRM_TELLS, style = MaterialTheme.typography.bodySmall)
-                        OutlinedButton(onClick = { vm.confirmContact(contact) }) {
-                            Labelled(Art.TICK, "It matches")
-                        }
-                    }
-                }
+                repeat(across - line.size) { Spacer(Modifier.weight(1f)) }
             }
+            // Under the line rather than inside a card, which would stretch every card beside it.
+            line.firstOrNull { it.mailboxId == selected?.mailboxId }?.let { PersonDetails(it, vm) }
         }
 
-        if (search.isBlank() && contacts.isNotEmpty() && !People.fewEnough(contacts)) {
+        if (search.isBlank() && contacts.isNotEmpty()) {
             item {
-                TextButton(onClick = { everyone = !everyone }) {
-                    Labelled(Art.PEOPLE, if (everyone) "Show fewer" else "Show everyone (" + contacts.size + ")")
+                FlowRow {
+                    if (!People.fewEnough(contacts)) {
+                        TextButton(onClick = { everyone = !everyone }) {
+                            Labelled(Art.PEOPLE, if (everyone) "Show fewer" else "Show everyone (" + contacts.size + ")")
+                        }
+                    }
+                    if (contacts.any { People.clearable(it) }) {
+                        AskButton("Clear people met nearby", Art.PEOPLE, CLEAR_QUESTION) { vm.forgetMetNearby() }
+                    }
                 }
             }
         }
@@ -404,6 +372,100 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
                 enabled = code.isNotBlank(),
                 modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
             ) { Labelled(Art.PLUS, "Add") }
+        }
+    }
+}
+
+/** The narrowest, in dp, a person's card gets before the Write screen puts fewer to a line. */
+private const val PERSON_WIDTH = 300
+
+@Composable
+private fun PersonCard(
+    contact: Contact,
+    chosen: Boolean,
+    onPick: () -> Unit,
+    onStar: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Panel(
+        modifier
+            .padding(vertical = 4.dp)
+            .semantics { this.selected = chosen }
+            .clickable(onClick = onPick),
+        outline = if (chosen) scheme.primary else scheme.outlineVariant,
+    ) {
+        Row(
+            Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Avatar(contact.mailboxId, contact.name, contact.trusted, contact.isHub)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    contact.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (chosen) scheme.primary else Color.Unspecified,
+                )
+                Text(
+                    shortOf(contact.mailboxId) + (if (contact.isHub) " - hub" else "") + when {
+                        contact.clubSigned -> " - registered in person"
+                        contact.confirmed -> ""
+                        else -> " - met nearby, not confirmed"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+            IconToggleButton(
+                checked = contact.favourite,
+                onCheckedChange = onStar,
+                modifier = Modifier.semantics { contentDescription = "Favourite " + contact.name },
+            ) {
+                Glyph(
+                    if (contact.favourite) Art.STARRED else Art.STAR,
+                    size = 24.dp,
+                    tint = if (contact.favourite) scheme.primary else scheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/** What can be done about whoever is chosen: confirm them if they are not, or forget them. */
+@Composable
+private fun PersonDetails(contact: Contact, vm: MeshViewModel) {
+    Panel(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp)) {
+            if (contact.toConfirm) {
+                Text(
+                    "Anyone nearby can use any name. To confirm this is really them, ask " +
+                        "them to read out the address on their Me screen and check it " +
+                        "against this one:",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                Text(
+                    Identity.groupedAddress(contact.mailboxId),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                Text(CONFIRM_TELLS, style = MaterialTheme.typography.bodySmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (contact.toConfirm) {
+                    OutlinedButton(onClick = { vm.confirmContact(contact) }) {
+                        Labelled(Art.TICK, "It matches")
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
+                AskButton("Forget", Art.BIN, forgetQuestion(contact)) { vm.forget(contact) }
+            }
         }
     }
 }
@@ -1295,7 +1357,13 @@ private const val FAVOURITE_NOTE =
         " days is left off, unless you have starred or confirmed them."
 private const val FAVOURITE_NOTE_HUB =
     "Press the star beside someone to keep them here. A hub keeps no note of who it meets, so nobody " +
-        "is left off."
+        "is left off by age. Forget anyone you no longer need."
+
+private fun forgetQuestion(c: Contact): String =
+    "Forget " + c.name + ", " + shortOf(c.mailboxId) + "? They come off this list. Do this for an old " +
+        "install of a phone that now has a new address. If they are met again or write to you, they come back."
+private const val CLEAR_QUESTION =
+    "Take everyone met nearby and not confirmed or starred off this list? Whoever is met again comes back."
 
 private const val NAME_QUESTION = "Save this name? It is announced to people nearby when the mesh is next started."
 private const val NAME_RESTARTS =

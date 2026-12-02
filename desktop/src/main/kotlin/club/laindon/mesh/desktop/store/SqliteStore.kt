@@ -107,7 +107,8 @@ class SqliteStore(databaseFile: File) {
                      favourite INTEGER NOT NULL DEFAULT 0,
                      lastSeen INTEGER NOT NULL DEFAULT 0,
                      hubConfirmed INTEGER NOT NULL DEFAULT 0,
-                     proven INTEGER NOT NULL DEFAULT 0
+                     proven INTEGER NOT NULL DEFAULT 0,
+                     forgotten INTEGER NOT NULL DEFAULT 0
                    )"""
             )
             // The phone's MeshDb migration 1 to 2, for a database made before this column existed.
@@ -161,6 +162,10 @@ class SqliteStore(databaseFile: File) {
             // And its migration 10 to 11.
             if (!has("contacts", "proven")) {
                 statement.execute("ALTER TABLE contacts ADD COLUMN proven INTEGER NOT NULL DEFAULT 0")
+            }
+            // And its migration 11 to 12.
+            if (!has("contacts", "forgotten")) {
+                statement.execute("ALTER TABLE contacts ADD COLUMN forgotten INTEGER NOT NULL DEFAULT 0")
             }
             statement.execute(
                 "CREATE TABLE IF NOT EXISTS stubs (id TEXT NOT NULL PRIMARY KEY, until INTEGER NOT NULL)"
@@ -596,8 +601,8 @@ class SqliteStore(databaseFile: File) {
                 db.prepareStatement(
                     """INSERT INTO contacts
                          (mailboxId, name, signPublic, boxPublic, homeHub, clubSigned, addedAt, confirmed,
-                          isHub, lastMet, homeHubAt, favourite, lastSeen, hubConfirmed, proven)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                          isHub, lastMet, homeHubAt, favourite, lastSeen, hubConfirmed, proven, forgotten)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(mailboxId) DO UPDATE SET
                          name = excluded.name,
                          signPublic = excluded.signPublic,
@@ -611,7 +616,8 @@ class SqliteStore(databaseFile: File) {
                          favourite = excluded.favourite,
                          lastSeen = excluded.lastSeen,
                          hubConfirmed = excluded.hubConfirmed,
-                         proven = excluded.proven"""
+                         proven = excluded.proven,
+                         forgotten = excluded.forgotten"""
                 ).use { s ->
                     s.setString(1, contact.mailboxId)
                     s.setString(2, contact.name)
@@ -628,6 +634,7 @@ class SqliteStore(databaseFile: File) {
                     s.setLong(13, contact.lastSeen)
                     s.setInt(14, if (contact.hubConfirmed) 1 else 0)
                     s.setInt(15, if (contact.proven) 1 else 0)
+                    s.setInt(16, if (contact.forgotten) 1 else 0)
                     s.executeUpdate()
                 }
             }
@@ -653,6 +660,10 @@ class SqliteStore(databaseFile: File) {
 
         override suspend fun setFavourite(mailboxId: String, on: Boolean) {
             write { update("UPDATE contacts SET favourite = ? WHERE mailboxId = ?", on, mailboxId) }
+        }
+
+        override suspend fun setForgotten(mailboxId: String, on: Boolean) {
+            write { update("UPDATE contacts SET forgotten = ? WHERE mailboxId = ?", on, mailboxId) }
         }
 
         override suspend fun noteSeen(mailboxId: String, at: Long) {
@@ -833,6 +844,7 @@ class SqliteStore(databaseFile: File) {
                     lastSeen = getLong("lastSeen"),
                     hubConfirmed = getInt("hubConfirmed") != 0,
                     proven = getInt("proven") != 0,
+                    forgotten = getInt("forgotten") != 0,
                 )
             )
         }

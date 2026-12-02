@@ -29,10 +29,14 @@ object People {
 
     /**
      * Whether somebody is still offered. A favourite, or someone whose name is vouched for, always is:
-     * the owner chose them. A hub keeps no note of who it meets, so it has nothing to go by.
+     * the owner chose them. A hub keeps no note of who it meets, so it has nothing to go by. Somebody
+     * the owner has forgotten is not, whatever else is true of them, until they are met again.
      */
-    fun listed(c: Contact, hub: Boolean, now: Long): Boolean =
-        hub || c.favourite || c.trusted || !longAgo(maxOf(c.lastSeen, c.addedAt), now)
+    fun listed(c: Contact, hub: Boolean, now: Long): Boolean = !c.forgotten && (
+        hub || c.favourite || c.trusted || !longAgo(maxOf(c.lastSeen, c.addedAt), now))
+
+    /** Who "Clear people met nearby" takes off: nobody the owner has vouched for or starred. */
+    fun clearable(c: Contact): Boolean = !c.forgotten && !c.trusted && !c.favourite
 
     /**
      * By any part of the name, or the start of the short code. Every code begins LDN- and a letter or

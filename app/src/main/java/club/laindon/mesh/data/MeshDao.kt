@@ -300,6 +300,9 @@ interface ContactDao : ContactStore {
     @Query("UPDATE contacts SET lastSeen = :at WHERE mailboxId = :mailboxId AND lastSeen < :at")
     override suspend fun noteSeen(mailboxId: String, at: Long)
 
+    @Query("UPDATE contacts SET forgotten = :on WHERE mailboxId = :mailboxId")
+    override suspend fun setForgotten(mailboxId: String, on: Boolean)
+
     @Upsert
     override suspend fun block(blocked: Blocked)
 

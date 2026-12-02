@@ -12,6 +12,7 @@ import club.laindon.mesh.core.Mailbox
 import club.laindon.mesh.core.Prefs
 import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.data.Blocked
+import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.MeshRecord
 import club.laindon.mesh.service.MeshService
@@ -271,6 +272,16 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
 
     fun favourite(contact: Contact, on: Boolean) = viewModelScope.launch {
         mailbox.setFavourite(contact.mailboxId, on)
+    }
+
+    fun forget(contact: Contact) = viewModelScope.launch {
+        mailbox.forgetContact(contact.mailboxId)
+        _toast.value = "Forgot " + contact.name + ", " + Identity.shortCodeFor(contact.mailboxId)
+    }
+
+    fun forgetMetNearby() = viewModelScope.launch {
+        val n = mailbox.forgetMetNearby()
+        _toast.value = if (n == 1) "Took 1 person off the list." else "Took $n people off the list."
     }
 
     fun markRead(id: String) = viewModelScope.launch { mailbox.markRead(id) }
