@@ -123,7 +123,7 @@ class AttackTest {
                 override val name = "test"
                 override fun start(advertiseAs: String, listener: Transport.Listener) = Unit
                 override fun stop() = Unit
-                override fun send(peerId: String, frame: ByteArray) { heard.add(JSONObject(String(frame))) }
+                override fun send(peerId: String, frame: ByteArray) { heard.add(Wire.parse(frame) ?: JSONObject().put("t", "sealed")) }
                 override fun disconnect(peerId: String) { hungUp.incrementAndGet() }
             },
             scope,
@@ -314,7 +314,7 @@ class AttackTest {
     // ---- meetings ----------------------------------------------------------
 
     /** Two real engines, with whatever is in between able to change what passes. */
-    private inner class Pair(val a: Node, val b: Node, val between: (from: Int, frame: ByteArray, count: Int) -> ByteArray?) {
+    private inner class Pair(val a: Node, val b: Node, val between: (from: Int, frame: ByteArray, count: Int) -> List<ByteArray>) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val ends = arrayOfNulls<SyncEngine>(2)
         val seen = listOf(ConcurrentLinkedQueue<ByteArray>(), ConcurrentLinkedQueue<ByteArray>())
@@ -331,8 +331,9 @@ class AttackTest {
                     override fun stop() = Unit
                     override fun send(peerId: String, frame: ByteArray) {
                         seen[i].add(frame)
-                        val passed = between(i, frame, counts[i].getAndIncrement()) ?: return
-                        wires[i].execute { up.await(); ends[1 - i]!!.onFrame("x", passed) }
+                        between(i, frame, counts[i].getAndIncrement()).forEach { passed ->
+                            wires[i].execute { up.await(); ends[1 - i]!!.onFrame("x", passed) }
+                        }
                     }
                     override fun disconnect(peerId: String) { hungUp.incrementAndGet() }
                 }, scope)
@@ -354,7 +355,7 @@ class AttackTest {
         val alice = Node("alice")
         val bob = Node("bob")
         val m = alice.write(bob, "private")
-        val pair = Pair(alice, bob) { _, f, _ -> f }
+        val pair = Pair(alice, bob) { _, f, _ -> listOf(f) }
         pair.end()
         assertTrue(bob.store.records.byId(m.id) != null)
         assertEquals(0, pair.hungUp.get() - 2, "both hung up only when finished")
@@ -368,10 +369,10 @@ class AttackTest {
 
     @Test
     fun `a frame changed or added in between ends the meeting`() = runBlocking<Unit> {
-        listOf<(Int, ByteArray, Int) -> ByteArray?>(
-            { from, f, n -> if (from == 0 && n == 3) f.copyOf().also { it[it.size - 1] = (it.last() + 1).toByte() } else f },
-            { from, f, n -> if (from == 0 && n == 3) Wire.have(listOf(newId())).single() else f },
-            { from, f, n -> if (from == 0 && n == 3) null else f }, // lost, so the next is out of turn
+        listOf<(Int, ByteArray, Int) -> List<ByteArray>>(
+            { from, f, n -> listOf(if (from == 0 && n == 3) f.copyOf().also { it[it.size - 1] = (it.last() + 1).toByte() } else f) },
+            { from, f, n -> if (from == 0 && n == 3) listOf(Wire.have(listOf(newId())).single(), f) else listOf(f) },
+            { from, f, n -> if (from == 0 && n == 3) emptyList() else listOf(f) }, // lost, so the next is out of turn
         ).forEach { between ->
             val alice = Node("alice")
             val bob = Node("bob")
@@ -394,16 +395,18 @@ class AttackTest {
         phone.store.contacts.put(phone.contact(hub)!!.copy(lastMet = 0))
 
         // Recorded from a real meeting.
-        val pair = Pair(hub, Node("someone")) { _, f, _ -> f }
+        val pair = Pair(hub, Node("someone")) { _, f, _ -> listOf(f) }
         pair.end()
         val recorded = String(pair.seen[0].first())
         assertTrue(Wire.saysItProves(CryptoBox.unb64(JSONObject(recorded).getString("nonce"))))
 
         val link = Link(phone, "H|X|x")
         link.send(recorded)
+        link.send(Wire.proof(CryptoBox.randomBytes(64)).let { String(it) }) // and a guess at the answer
         link.send(nothingHeld)
         delay(800)
         assertEquals(listOf("hello", "proof"), link.heard.map { it.getString("t") }, "nothing but the challenge")
+        assertEquals(1, link.hungUp.get())
         assertEquals(0L, phone.contact(hub)!!.lastMet)
         link.scope.cancel()
 
