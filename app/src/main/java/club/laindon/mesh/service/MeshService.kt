@@ -28,6 +28,7 @@ import club.laindon.mesh.transport.MultiTransport
 import club.laindon.mesh.transport.NearbyTransport
 import club.laindon.mesh.transport.Transport
 import club.laindon.mesh.ui.MainActivity
+import club.laindon.mesh.update.AutoUpdate
 import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -189,9 +190,15 @@ class MeshService : Service() {
         val alerter = Alerter(this, scope)
         mailbox.onReceived = { alerter.received(it) }
         // A peer's hello says what build it is running, which is the only way a phone that never
-        // sees the internet learns that it is behind. The screens watch this.
-        mailbox.onNewerVersion = { MeshState.setNewer(it) }
+        // sees the internet learns that it is behind. The screens watch this, and AutoUpdate fetches
+        // it the next time there is Wi-Fi. Also for one heard before this start, perhaps offline.
+        val autoUpdate = AutoUpdate(this, scope)
+        mailbox.onNewerVersion = {
+            MeshState.setNewer(it)
+            autoUpdate.heard(it)
+        }
         MeshState.setNewer(mailbox.newerVersion)
+        autoUpdate.heard(mailbox.newerVersion)
 
         combined.start(Transport.advertiseName(hub, mailbox.me.shortCode, name), syncEngine)
         MeshState.setRunning(true)

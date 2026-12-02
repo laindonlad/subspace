@@ -863,6 +863,7 @@ fun MeScreen(
 
     var hub by remember { mutableStateOf(vm.isHub) }
     var btLink by remember { mutableStateOf(vm.bluetoothLink) }
+    var autoUpdate by remember { mutableStateOf(vm.autoUpdate) }
 
     val code = remember(vm.displayName) { vm.contactCode() }
     val qr = remember(code) { Qr.bitmap(code, 560) }
@@ -1001,6 +1002,31 @@ fun MeScreen(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 8.dp),
             )
+        }
+
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Section(Art.DOWNLOAD, "Update by itself")
+                    Text(
+                        About.AUTO_UPDATE_NOTE,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = autoUpdate,
+                    onCheckedChange = {
+                        autoUpdate = it
+                        vm.autoUpdate = it
+                    },
+                )
+            }
         }
 
         // Only on the old devices that genuinely cannot scan without it, and never at first run:
@@ -1284,6 +1310,7 @@ private fun carryLabel(days: Int): String = if (days <= 0) "Until it expires" el
 fun AboutScreen(vm: MeshViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val newer by MeshState.newer.collectAsStateWithLifecycle()
+    val updateStatus by vm.updateStatus.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.clearFocus() } // or the keyboard stays up over it
     BackHandler(onBack = onBack)
@@ -1354,15 +1381,15 @@ fun AboutScreen(vm: MeshViewModel, onBack: () -> Unit) {
                         Column(Modifier.padding(16.dp)) {
                             Section(Art.DOWNLOAD, About.UPDATE_TITLE)
                             Text(
-                                About.UPDATE_NOTE,
+                                About.UPDATE_NOTE_PHONE,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(vertical = 6.dp),
                             )
                             Button(onClick = { vm.update() }, enabled = !vm.updating) {
-                                Labelled(Art.DOWNLOAD, if (vm.update == null) About.UPDATE else "Install update")
+                                Labelled(Art.DOWNLOAD, About.UPDATE)
                             }
-                            if (vm.updateStatus.isNotEmpty()) Text(
-                                vm.updateStatus,
+                            if (updateStatus.isNotEmpty()) Text(
+                                updateStatus,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(top = 6.dp),
                             )

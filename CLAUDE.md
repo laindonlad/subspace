@@ -90,6 +90,7 @@ instead of two that have to be kept in agreement.
 
 :app         Android
   ui/          Compose screens, watching MeshState and MeshViewModel
+  update/      Updater (fetch, then a PackageInstaller session), AutoUpdate, InstallReceiver
   service/     MeshService (foreground, type connectedDevice) + MeshState + Alerter (buzz and pip)
   data/        Room: MeshDb and the DAOs implementing the :core store interfaces
   transport/   NearbyTransport + BleGattTransport + BleCallerTransport (only where there is no
@@ -339,8 +340,15 @@ outbound record delivered and dropping any courier copy.
   what the screens show. Unsigned, like `since`, so it is capped at `VERSION_AHEAD_CAP` builds
   ahead — nobody can point a phone at a version that will never exist — and believed for 30 days
   only, so a lie ages out while a real one is heard again at the next meeting. It decides nothing
-  in the exchange, which is what the revision is for, and nothing installs itself: each app only
-  says how to catch up, which grid down means a hub's web page or "Pass the app on".
+  in the exchange, which is what the revision is for. Grid down each app only says how to catch
+  up: a hub's web page or "Pass the app on".
+- **A phone updates itself once a peer says a newer build exists** (`AutoUpdate`, chosen by the user on
+  2 December 2026; Settings → "Update by itself", on by default). The hello only starts a look at
+  `version.json`, at most once a day per build; what installs is still only what is signed with
+  `subspace.signer`, and Android refuses another key or an older build whoever asks. It waits for an
+  unmetered network and for the app to be off screen, then installs through a `PackageInstaller`
+  session: from Android 12 with no prompt, before that through a notification (`InstallReceiver`).
+  The mesh comes back by `MY_PACKAGE_REPLACED`. Nothing looks on a timer, and the PC does not do it.
 - **`AttackTest` is the audit of December 2026**, each attack against the real code. Never weaken one to
   get a change past it.
 - **JSON from anybody else is read only through `Wire.json`**, which checks `plainJson` first. Android's
@@ -443,9 +451,9 @@ not inline.
 - **Hub phones held at 100% charge swell.** The UI says so; keep saying so.
 - **`INTERNET` is needed to open a socket at all on Android**, not to reach the internet. Hub
   mode binds one for the noticeboard page; without the permission NanoHTTPD fails with
-  "Permission denied". The manifest comment explains why it is there, and it should stay. The Update
-  button is the only thing that uses the internet, and only when pressed. Never check by itself:
-  what a peer's hello says about its build is how a device knows it is behind.
+  "Permission denied". The manifest comment explains why it is there, and it should stay. Updating
+  is the only thing that uses the internet: the button, and on a phone `AutoUpdate` once a peer's
+  hello has named a newer build. Never check on a timer: the hello is how a device knows it is behind.
 - **Publishing**: raise `subspace.version` in `gradle.properties`, then `./gradlew updateDownloads`, which
   writes to `../subspace-downloads`, a clone of the **public** repository, then commit and push that one. This
   source is **private**: never push any of it, or its commit email, there. On

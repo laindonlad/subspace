@@ -19,6 +19,7 @@ import club.laindon.mesh.service.MeshService
 import club.laindon.mesh.service.MeshState
 import club.laindon.mesh.transport.Heard
 import club.laindon.mesh.transport.NearbyTransport
+import club.laindon.mesh.update.Updater
 import club.laindon.mesh.update.Updates
 import club.laindon.mesh.util.MeshLog
 import kotlinx.coroutines.Dispatchers
@@ -27,8 +28,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
 
 class MeshViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -123,27 +124,32 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
     var updating by mutableStateOf(false)
         private set
 
-    var updateStatus by mutableStateOf("")
-        private set
+    /** Shared with AutoUpdate, which may have got there first. */
+    val updateStatus: StateFlow<String> = MeshState.updateNote
 
-    /** Downloaded, and not installed yet: Android may not have let the installer come to the front. */
-    var update by mutableStateOf<File?>(null)
-        private set
+    /** Whether a newer version heard of from a peer is fetched and installed by itself. */
+    var autoUpdate: Boolean
+        get() = prefs.autoUpdate
+        set(value) {
+            prefs.autoUpdate = value
+        }
 
     fun update() {
         if (updating) return
         updating = true
         viewModelScope.launch {
             try {
-                val apk = update?.takeIf { it.exists() } ?: withContext(Dispatchers.IO) {
-                    updater.fetch { text -> viewModelScope.launch { updateStatus = text } }
+                // Waits if AutoUpdate is fetching, and then uses what it fetched.
+                Updater.lock.withLock {
+                    val download = Updater.ready?.takeIf { it.apk.exists() } ?: withContext(Dispatchers.IO) {
+                        updater.fetch { MeshState.setUpdateNote(it) }
+                    }
+                    if (download != null) withContext(Dispatchers.IO) { updater.install(download) }
                 }
-                update = apk
-                if (apk != null) updater.install(apk)
             } catch (e: Exception) {
                 MeshLog.w("MeshViewModel", "update failed", e)
-                update = null
-                updateStatus = Updates.reason(e)
+                Updater.ready = null
+                MeshState.setUpdateNote(Updates.reason(e))
             } finally {
                 updating = false
             }

@@ -111,6 +111,23 @@ class Prefs(context: Context) : Settings {
         get() = p.getBoolean(K_BT_LINK, true)
         set(v) = p.edit().putBoolean(K_BT_LINK, v).apply()
 
+    /**
+     * Whether a newer version heard of from a peer is fetched from GitHub and installed by itself, on
+     * Wi-Fi and while the app is not on screen. On by default. See `AutoUpdate`.
+     */
+    var autoUpdate: Boolean
+        get() = p.getBoolean(K_AUTO_UPDATE, true)
+        set(v) = p.edit().putBoolean(K_AUTO_UPDATE, v).apply()
+
+    /** The build `AutoUpdate` last went looking for, and when, so that it looks once a day at most. */
+    var autoUpdateTried: Int
+        get() = p.getInt(K_AUTO_TRIED, 0)
+        set(v) = p.edit().putInt(K_AUTO_TRIED, v).apply()
+
+    var autoUpdateTriedAt: Long
+        get() = p.getLong(K_AUTO_TRIED_AT, 0L)
+        set(v) = p.edit().putLong(K_AUTO_TRIED_AT, v).apply()
+
     private companion object {
         const val K_HUB = "hub_mode"
         const val K_NAME = "display_name"
@@ -129,5 +146,8 @@ class Prefs(context: Context) : Settings {
         const val K_SEEN_VERSION = "seen_version"
         const val K_SEEN_VERSION_AT = "seen_version_at"
         const val K_BT_LINK = "bluetooth_link"
+        const val K_AUTO_UPDATE = "auto_update"
+        const val K_AUTO_TRIED = "auto_update_tried"
+        const val K_AUTO_TRIED_AT = "auto_update_tried_at"
     }
 }

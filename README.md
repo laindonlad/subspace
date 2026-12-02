@@ -26,13 +26,19 @@ another PC will not install over it, and uninstalling first deletes that phone's
 
 **To update:** press **About** on the picture at the top, then press **Check for updates**. It reads
 `version.json` in the public [subspace-downloads](https://github.com/laindonlad/subspace-downloads) repository, which holds
-the built apps and none of this source. Nothing checks the internet by itself. Versions before 0.2 have no such button.
+the built apps and none of this source. Versions before 0.2 have no such button.
+
+**From 0.18 a phone also updates by itself**, once it meets a device running a newer build: it fetches
+that version from GitHub the next time it is on Wi-Fi, and installs it while the app is not on screen.
+Android 12 and newer install it with no question; older ones ask with a notification. The mesh starts
+again by itself. Turn it off in Settings under **Update by itself**. Nothing looks on a timer, and the PC
+node does not do this.
 
 **Being told you are behind needs no internet.** Every hello says which build the device is running,
 so a phone that meets a newer one says so on the Me screen and on About, with the ways of catching
 up that work grid down: a hub's noticeboard page hands out the app, and so does **Pass the app on**
 from a phone that already has it. A device that only ever meets the same old builds is told nothing,
-and nothing is ever installed without the owner pressing something. Builds before 0.8 do not say
+and a phone fetches it by itself only once there is Wi-Fi. Builds before 0.8 do not say
 which version they are, so they are neither told nor counted.
 
 To publish a version, put up `subspace.version` in `gradle.properties`, run this (JDK 21), then commit

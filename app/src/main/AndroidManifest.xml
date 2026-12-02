@@ -7,9 +7,12 @@
     <!-- INTERNET is needed to *open a socket at all* on Android, not to reach the internet.
          Hub mode binds one for the noticeboard page, and the optional TCP link to a PC hub binds
          another. Without this, NanoHTTPD fails with "Permission denied" and hub mode has no web
-         page. The one thing that calls out of the building is the Update button on the About
-         screen, and only when it is pressed. The mesh itself never does. -->
+         page. The one thing that calls out of the building is updating the app: the Update button
+         on the About screen, and AutoUpdate once a peer has said a newer version exists (on Wi-Fi,
+         and off in Settings). The mesh itself never does. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only so that AutoUpdate can wait for Wi-Fi rather than use somebody's mobile data. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Android 12+ runtime Bluetooth permissions -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
@@ -45,7 +48,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- The Update button. Android still asks the person before anything is installed. -->
+    <!-- Updating the app. From Android 12 an app may update itself without asking; before that
+         Android asks. Android takes nothing signed with another key, whoever installs it. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Only for scanning somebody's contact code, and only asked for when Scan is pressed. -->
@@ -97,6 +101,11 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/update_paths" />
         </provider>
+
+        <!-- What Android says about an update being installed. -->
+        <receiver
+            android:name=".update.InstallReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".service.BootReceiver"

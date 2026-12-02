@@ -433,7 +433,7 @@ class Mailbox(
      *
      * Nothing here touches the internet: every hello says what build its device is running, so a
      * phone that has not seen GitHub for a month still finds out that it is behind the people it
-     * meets. What to do about it is then the owner's, and each app says how: the Update button
+     * meets. Each app then says how to catch up: the Update button
      * where there is internet, a hub's web page or "Pass the app on" where there is not.
      *
      * Two guards, because the claim is unsigned and anybody can write anything in it. A build
@@ -441,6 +441,10 @@ class Mailbox(
      * asking for ever for a version nobody will ever publish; and a claim is believed for
      * [VERSION_MEMORY_MS] only, so a lie that got through ages out while a real one, which every
      * meeting with an updated device repeats, does not.
+     *
+     * On a phone it also starts `AutoUpdate`, which looks on GitHub once there is Wi-Fi. That is safe
+     * against a lie for the same reason the button is: what installs is only what the publishing key
+     * signed.
      */
     val newerVersion: Int
         get() {

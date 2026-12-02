@@ -20,8 +20,9 @@ import java.security.Signature
 import java.security.cert.CertificateFactory
 
 /**
- * Finding and fetching a newer version. The only thing here that uses the internet, and only when
- * somebody presses the button: nothing checks by itself.
+ * Finding and fetching a newer version. The only thing in the apps that uses the internet: when somebody
+ * presses the button, and on a phone also when a peer's hello has said that a newer build exists
+ * (`AutoUpdate`, which can be turned off). Nothing checks on a timer.
  *
  * `version.json` carries a signed copy of itself, made with the key the Android app is signed with, and
  * only that copy is believed. So whoever has the GitHub account but not the key can publish nothing that
@@ -44,7 +45,7 @@ object Updates {
     private const val MAX_MANIFEST = 64L * 1024
     private const val MAX_FILE = 200L * 1024 * 1024
 
-    class Offer(val name: String, val url: String, val sha256: String, val size: Long)
+    class Offer(val name: String, val url: String, val sha256: String, val size: Long, val version: Int)
 
     /** Null when this is already the newest. Blocks. */
     fun check(
@@ -57,11 +58,12 @@ object Updates {
         }
         try {
             val json = JSONObject(signed(JSONObject(text), signer))
-            if (json.getInt("version") <= current) return null
+            val version = json.getInt("version")
+            if (version <= current) return null
             val entry = json.getJSONObject("files").getJSONObject(file)
             val size = entry.getLong("size")
             if (size !in 1..MAX_FILE) throw IOException("The update information on GitHub is wrong.")
-            return Offer(json.getString("name"), base + file, entry.getString("sha256"), size)
+            return Offer(json.getString("name"), base + file, entry.getString("sha256"), size, version)
         } catch (e: JSONException) {
             throw IOException("The update information on GitHub could not be read.", e)
         }

@@ -19,6 +19,18 @@ object About {
         "Looks on GitHub for a newer version, then downloads and installs it. This is the only thing " +
             "that needs the internet, and it happens only when you press the button. It downloads up to 30 MB."
 
+    /** The phone's: it also updates by itself, which the PC does not. */
+    const val UPDATE_NOTE_PHONE =
+        "Looks on GitHub for a newer version, then downloads and installs it. It downloads up to 30 MB. " +
+            "Updating is the only thing that needs the internet. The app also updates by itself, on " +
+            "Wi-Fi, when it meets a device running a newer version; that can be turned off in Settings."
+
+    const val AUTO_UPDATE_NOTE =
+        "When this phone meets a device running a newer version, it fetches that version from GitHub " +
+            "the next time it has Wi-Fi, and installs it while the app is not on screen. Android 12 and " +
+            "newer install it without asking; older ones ask with a notification. Your messages and " +
+            "keys are kept."
+
     /** The one line a device shows when a peer's hello said it was running a later build. */
     fun newerSeen(build: Int): String =
         "A device nearby is running build " + build + ". This one is build " + Version.CODE +
@@ -29,7 +41,7 @@ object About {
         "Devices on different versions still exchange messages, but a newer one may do things this " +
             "one cannot, so it is worth catching up when you can. "
     const val NEWER_PHONE = NEWER_WHY +
-        "With internet, the button above does it. Without: open a hub's Wi-Fi noticeboard page and " +
+        "With Wi-Fi, this phone fetches it by itself, or the button above does it now. Without: open a hub's Wi-Fi noticeboard page and " +
             "download the app there, or ask someone who has the newer one to send it to you with " +
             "\"Pass the app on\"."
     const val NEWER_PC = NEWER_WHY +

@@ -32,6 +32,10 @@ object MeshState {
     private val _newer = MutableStateFlow(0)
     val newer: StateFlow<Int> = _newer
 
+    /** How updating is going, from the button or from `AutoUpdate`, for the About screen. */
+    private val _updateNote = MutableStateFlow("")
+    val updateNote: StateFlow<String> = _updateNote
+
     private val _hotspot = MutableStateFlow<Hotspot?>(null)
     val hotspot: StateFlow<Hotspot?> = _hotspot
 
@@ -55,6 +59,10 @@ object MeshState {
 
     fun setNewer(build: Int) {
         _newer.value = build
+    }
+
+    fun setUpdateNote(text: String) {
+        _updateNote.value = text
     }
 
     fun setHotspot(hotspot: Hotspot?) {
