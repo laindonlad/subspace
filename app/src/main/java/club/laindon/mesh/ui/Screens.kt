@@ -336,7 +336,7 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
 
         if (running && search.isBlank()) {
             item(key = "heard") {
-                HeardNearby(heard, contacts, now) { contact ->
+                HeardNearby(heard, contacts, now, across) { contact ->
                     picked = contact
                     everyone = false
                 }
@@ -412,6 +412,7 @@ private fun HeardNearby(
     heard: List<Heard.Device>,
     contacts: List<Contact>,
     now: Long,
+    across: Int,
     onWrite: (Contact) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -427,33 +428,56 @@ private fun HeardNearby(
         )
         return
     }
-    shown.forEach { device ->
-        val known = contacts.firstOrNull { device.shortCode.isNotBlank() && shortOf(it.mailboxId) == device.shortCode }
-        val title = known?.name ?: device.name.ifBlank { device.shortCode.ifBlank { "A device not yet linked" } }
-        val detail = listOfNotNull(
-            device.shortCode.ifBlank { null },
-            if (device.isHub) "hub" else null,
-            device.via,
-            device.state,
-            ago(now - device.at),
-        ).joinToString(" - ")
-        Panel(Modifier.padding(vertical = 4.dp), outline = scheme.outlineVariant) {
-            Row(
-                Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.bodyLarge)
-                    Text(detail, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                    if (known == null) Text(
-                        "Not on your list yet. They can be written to once the two of you have met, " +
-                            "which swaps keys. Keep both phones close.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                }
-                if (known != null) TextButton(onClick = { onWrite(known) }) { Labelled(Art.PEN, "Write") }
+    // The same grid as the people above, so a tile is no wider than a person's card.
+    shown.chunked(across).forEach { line ->
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            line.forEach { device ->
+                HeardCard(device, contacts, now, onWrite, Modifier.weight(1f).fillMaxHeight())
             }
+            repeat(across - line.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+@Composable
+private fun HeardCard(
+    device: Heard.Device,
+    contacts: List<Contact>,
+    now: Long,
+    onWrite: (Contact) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val known = contacts.firstOrNull { device.shortCode.isNotBlank() && shortOf(it.mailboxId) == device.shortCode }
+    val title = known?.name ?: device.name.ifBlank { device.shortCode.ifBlank { "A device not yet linked" } }
+    val detail = listOfNotNull(
+        device.shortCode.ifBlank { null },
+        if (device.isHub) "hub" else null,
+        device.via,
+        device.state,
+        ago(now - device.at),
+    ).joinToString(" - ")
+    Panel(modifier.padding(vertical = 4.dp), outline = scheme.outlineVariant) {
+        Row(
+            Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(detail, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                if (known == null) Text(
+                    "Not on your list yet. They can be written to once the two of you have met, " +
+                        "which swaps keys. Keep both phones close.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+            if (known != null) TextButton(onClick = { onWrite(known) }) { Labelled(Art.PEN, "Write") }
         }
     }
 }
