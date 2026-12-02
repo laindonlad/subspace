@@ -164,6 +164,12 @@ interface RecordDao : RecordStore {
     override suspend fun announcedName(from: String): String?
 
     @Query(
+        """SELECT * FROM records WHERE from_mb = :from AND kind = 'keyreg' AND verified = 1
+             AND expires > :now ORDER BY created DESC LIMIT 1"""
+    )
+    override suspend fun announcement(from: String, now: Long): MeshRecord?
+
+    @Query(
         """SELECT * FROM records WHERE from_mb = :me AND origin = 'self' AND kind = :kind
              AND expires > :now ORDER BY created DESC"""
     )

@@ -63,11 +63,11 @@ class OwnershipTest {
     /** Everything [from] has announced about itself, handed to [to]. */
     private suspend fun announce(from: Node, vararg to: Node) {
         from.mailbox.announce()
-        to.forEach { n -> from.keyregs().forEach { n.mailbox.ingest(it.copy(text = null)) } }
+        to.forEach { n -> from.keyregs().forEach { n.mailbox.ingest(it.copy(text = null, origin = MeshRecord.ORIGIN_PEER)) } }
     }
 
     /** As a peer hands it over: nothing local comes with it. */
-    private suspend fun hand(r: MeshRecord, to: Node) = to.mailbox.ingest(r.copy(text = null, readAt = null))
+    private suspend fun hand(r: MeshRecord, to: Node) = to.mailbox.ingest(r.copy(text = null, readAt = null, origin = MeshRecord.ORIGIN_PEER))
 
     /** Announcements made in the same millisecond cannot say which is newer. */
     private suspend fun tick() = delay(3)
@@ -103,6 +103,28 @@ class OwnershipTest {
         val junk = old + byteArrayOf(0) + "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[".toByteArray()
         assertEquals("Ann", Wire.keyRegName(junk))
         assertTrue(Wire.keyRegExtra(junk).rooms.isEmpty())
+    }
+
+    @Test
+    fun `a name read by an app before 0_16, with the JSON in it, is put right at the next start`() = runBlocking<Unit> {
+        val ann = Node("Ann")
+        val bob = Node("Bob")
+        announce(ann, bob)
+        // As 0.15 left it: the name ran to the end of the announcement, the zero byte made a space.
+        val keyreg = bob.store.records.announcement(ann.id, 0)!!
+        val old = Mailbox.cleanName(String(keyreg.body, 64, keyreg.body.size - 64))
+        assertTrue(old.startsWith("Ann {\"dev\":"))
+        bob.store.records.setText(keyreg.id, old)
+        bob.store.contacts.put(bob.store.contacts.byId(ann.id)!!.copy(name = old))
+        // And one typed in by hand is left alone.
+        val cy = Node("Cy")
+        announce(cy, bob)
+        bob.store.contacts.put(bob.store.contacts.byId(cy.id)!!.copy(name = "Cy from the shop"))
+
+        bob.mailbox.announce()
+        assertEquals("Ann", bob.store.contacts.byId(ann.id)!!.name)
+        assertEquals("Ann", bob.store.records.announcedName(ann.id))
+        assertEquals("Cy from the shop", bob.store.contacts.byId(cy.id)!!.name)
     }
 
     @Test

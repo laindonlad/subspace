@@ -94,6 +94,9 @@ interface RecordStore {
     /** The name in the newest key announcement held from this person. */
     suspend fun announcedName(from: String): String?
 
+    /** The newest key announcement held from this person, proven, from whoever it came by. */
+    suspend fun announcement(from: String, now: Long): MeshRecord?
+
     /** What this device itself wrote, of one kind, newest first. */
     suspend fun ownOfKind(me: String, kind: String, now: Long): List<MeshRecord>
 

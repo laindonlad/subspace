@@ -221,8 +221,8 @@ class Mailbox(
     /** The newest key announcement [who] has made that is here, and what it says besides the keys. */
     private suspend fun announced(who: String): Wire.KeyRegExtra {
         if (who == mailboxId) return Wire.KeyRegExtra(deviceTag, ownedRooms)
-        val r = records.ownOfKind(who, MeshRecord.KIND_KEYREG, System.currentTimeMillis()).maxByOrNull { it.created }
-            ?: return Wire.KeyRegExtra.NONE
+        // Not ownOfKind: that is what this device wrote, and every record from a peer is ORIGIN_PEER.
+        val r = records.announcement(who, System.currentTimeMillis()) ?: return Wire.KeyRegExtra.NONE
         return Wire.keyRegExtra(r.body)
     }
 
@@ -376,9 +376,28 @@ class Mailbox(
     /** Everything this device should have announced, brought up to date. Cheap when it already is. */
     suspend fun announce() {
         stampJoined()
+        repairNames()
         publishKeyReg()
         publishHub()
         publishHomeHub()
+    }
+
+    /**
+     * An app before 0.16 read a name to the end of the announcement, so one from 0.16 on came out as
+     * `Ann {"dev":"…`, and it stays that way: the announcement is reused, so it is never read again.
+     * Read again here what is already held. Only a name that is the right one with the JSON after it
+     * is changed, so a name the owner typed in by hand is left alone.
+     */
+    private suspend fun repairNames() {
+        val now = System.currentTimeMillis()
+        for (c in contacts.allNow()) {
+            val r = records.announcement(c.mailboxId, now) ?: continue
+            if (r.body.size < 64) continue
+            val name = cleanName(Wire.keyRegName(r.body))
+            if (name.isBlank()) continue
+            if (r.text != name) records.setText(r.id, name)
+            if (c.name != name && c.name.startsWith("$name {")) contacts.put(c.copy(name = name))
+        }
     }
 
     /**

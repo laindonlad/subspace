@@ -488,6 +488,14 @@ class SqliteStore(databaseFile: File) {
             ) { if (it.next()) it.getString(1) else null }
         }
 
+        override suspend fun announcement(from: String, now: Long): MeshRecord? = read {
+            query(
+                """SELECT * FROM records WHERE from_mb = ? AND kind = 'keyreg' AND verified = 1
+                   AND expires > ? ORDER BY created DESC LIMIT 1""",
+                from, now,
+            ) { it.records() }.firstOrNull()
+        }
+
         override suspend fun ownOfKind(me: String, kind: String, now: Long): List<MeshRecord> = read {
             query(
                 """SELECT * FROM records WHERE from_mb = ? AND origin = 'self' AND kind = ?
