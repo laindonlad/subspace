@@ -496,6 +496,11 @@ Made while writing this code, and recorded in the README:
 6. Blocking is by address, and a new install is a new address. Club key signing is the real answer.
 7. No assisted mailboxes for people without a smartphone.
 
+**Outstanding, deferred by the user on 2 December 2026, from the security audit:** whether to build club
+key signing, which is the real answer to free fake identities (gap 1), and who may post on a hub's web
+page (anyone, anonymously, at present, within the limits in `HubWebServer`). Both are the user's to decide;
+raise them, do not settle them.
+
 The open questions in the hand-off doc that are still open — message limits beyond the current
 16 KB, retention, distribution via Play, the DPIA for UK GDPR, and which LoRa network is active
 locally — are decisions for the user, not defaults to pick quietly.
