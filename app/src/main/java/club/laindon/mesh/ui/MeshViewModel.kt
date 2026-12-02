@@ -17,6 +17,7 @@ import club.laindon.mesh.data.Contact
 import club.laindon.mesh.data.MeshRecord
 import club.laindon.mesh.service.MeshService
 import club.laindon.mesh.service.MeshState
+import club.laindon.mesh.transport.Heard
 import club.laindon.mesh.transport.NearbyTransport
 import club.laindon.mesh.update.Updates
 import club.laindon.mesh.util.MeshLog
@@ -277,6 +278,17 @@ class MeshViewModel(app: Application) : AndroidViewModel(app) {
     fun forget(contact: Contact) = viewModelScope.launch {
         mailbox.forgetContact(contact.mailboxId)
         _toast.value = "Forgot " + contact.name + ", " + Identity.shortCodeFor(contact.mailboxId)
+    }
+
+    /** Devices the radios have heard lately, met or not. See [Heard]. */
+    val heard: StateFlow<List<Heard.Device>> = Heard.devices
+
+    val running: StateFlow<Boolean> = MeshState.running
+
+    /** Call everyone in range now: the meeting is what swaps keys, so it makes them writable. */
+    fun meetNow() {
+        MeshService.wake(getApplication())
+        _toast.value = "Calling everyone in range. Anyone met appears on the list above."
     }
 
     fun forgetMetNearby() = viewModelScope.launch {

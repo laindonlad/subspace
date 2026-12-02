@@ -46,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import club.laindon.mesh.art.About
 import club.laindon.mesh.art.Art
 import club.laindon.mesh.core.Mailbox
@@ -77,6 +79,7 @@ import club.laindon.mesh.core.People
 import club.laindon.mesh.core.Rooms
 import club.laindon.mesh.crypto.Identity
 import club.laindon.mesh.data.Contact
+import club.laindon.mesh.transport.Heard
 import club.laindon.mesh.data.MeshRecord
 import club.laindon.mesh.service.MeshState
 import java.text.SimpleDateFormat
@@ -220,6 +223,15 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
     val people by vm.people.collectAsStateWithLifecycle()
     val blocked by vm.blocked.collectAsStateWithLifecycle()
     val contacts = people.filter { c -> blocked.none { it.mailboxId == c.mailboxId } }
+    val heard by vm.heard.collectAsStateWithLifecycle()
+    val running by vm.running.collectAsStateWithLifecycle()
+    // Ticks so that a BLE device no longer heard drops off without anything else changing.
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(HEARD_TICK_MS)
+            value = System.currentTimeMillis()
+        }
+    }
     var search by remember { mutableStateOf("") }
     var everyone by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Contact?>(null) }
@@ -322,6 +334,18 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
             }
         }
 
+        if (running && search.isBlank()) {
+            item(key = "heard") {
+                HeardNearby(heard, contacts, now) { contact ->
+                    picked = contact
+                    everyone = false
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { vm.meetNow() }) { Labelled(Art.PEOPLE, "Meet everyone in range now") }
+                }
+            }
+        }
+
         item {
             OutlinedTextField(
                 value = text,
@@ -375,6 +399,74 @@ fun WriteScreen(vm: MeshViewModel, onScan: () -> Unit, modifier: Modifier = Modi
         }
     }
 }
+
+/**
+ * Who the radios have heard lately, whether or not a meeting has come of it. Somebody heard can be
+ * written to only once the two have met, because the meeting is what brings their keys. So a device
+ * already on the list gets a Write button, and one that is not says what it is waiting for. The
+ * code in an advert is the device's own word: it picks the person whose keys are already here,
+ * and mail is sealed to those keys, so a false one can only mislabel the row.
+ */
+@Composable
+private fun HeardNearby(
+    heard: List<Heard.Device>,
+    contacts: List<Contact>,
+    now: Long,
+    onWrite: (Contact) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val shown = heard.filter { !it.fades || now - it.at < HEARD_FADE_MS }
+    Section(Art.PEOPLE, "Heard nearby", Modifier.padding(top = 16.dp, bottom = 4.dp))
+    if (shown.isEmpty()) {
+        Text(
+            "Nothing heard yet. Another phone appears here as soon as this one hears it, before the two " +
+                "have met. Both need the mesh running and Bluetooth on.",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 4.dp),
+        )
+        return
+    }
+    shown.forEach { device ->
+        val known = contacts.firstOrNull { device.shortCode.isNotBlank() && shortOf(it.mailboxId) == device.shortCode }
+        val title = known?.name ?: device.name.ifBlank { device.shortCode.ifBlank { "A device not yet linked" } }
+        val detail = listOfNotNull(
+            device.shortCode.ifBlank { null },
+            if (device.isHub) "hub" else null,
+            device.via,
+            device.state,
+            ago(now - device.at),
+        ).joinToString(" - ")
+        Panel(Modifier.padding(vertical = 4.dp), outline = scheme.outlineVariant) {
+            Row(
+                Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge)
+                    Text(detail, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                    if (known == null) Text(
+                        "Not on your list yet. They can be written to once the two of you have met, " +
+                            "which swaps keys. Keep both phones close.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                if (known != null) TextButton(onClick = { onWrite(known) }) { Labelled(Art.PEN, "Write") }
+            }
+        }
+    }
+}
+
+private fun ago(ms: Long): String = when {
+    ms < 60_000L -> "just now"
+    ms < 3_600_000L -> (ms / 60_000L).toString() + " min ago"
+    else -> (ms / 3_600_000L).toString() + " h ago"
+}
+
+/** A BLE device not heard for this long has gone, or has a new address. Matches `Heard`. */
+private const val HEARD_FADE_MS = 5 * 60_000L
+private const val HEARD_TICK_MS = 30_000L
 
 /** The narrowest, in dp, a person's card gets before the Write screen puts fewer to a line. */
 private const val PERSON_WIDTH = 300

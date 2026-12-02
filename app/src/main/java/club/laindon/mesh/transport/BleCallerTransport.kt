@@ -97,6 +97,7 @@ class BleCallerTransport(context: Context) : StreamTransport("Bluetooth LE calle
         runCatching { app.unregisterReceiver(radioChanged) }
         stopScan()
         links.values.toList().forEach { it.hangUp("transport stopped") }
+        Heard.clear(VIA)
         cooldown.clear()
     }
 
@@ -227,8 +228,11 @@ class BleCallerTransport(context: Context) : StreamTransport("Bluetooth LE calle
 
     @SuppressLint("MissingPermission")
     private fun consider(device: BluetoothDevice) {
-        if (!running || links.size >= MAX_LINKS) return
+        if (!running) return
         val address = device.address ?: return
+        // Its name is not in a BLE advert; it comes as the first frame once a link is open.
+        Heard.heard(address, VIA, fades = true)
+        if (links.size >= MAX_LINKS) return
         if (links.containsKey(address) || !cooldown.ready(address)) return
         // Taking the slot before the cooldown is noted, so two sightings in the same instant
         // cannot both start a link to the same device.
@@ -245,6 +249,7 @@ class BleCallerTransport(context: Context) : StreamTransport("Bluetooth LE calle
         val address = link.device.address
         try {
             MeshLog.d(name, "calling $address")
+            Heard.state(address, "calling")
             val gatt = link.device.connectGatt(app, false, link.callback, BluetoothDevice.TRANSPORT_LE)
             if (gatt == null) {
                 link.ended("could not open a link")
@@ -256,7 +261,10 @@ class BleCallerTransport(context: Context) : StreamTransport("Bluetooth LE calle
             if (!link.ready.await(OPEN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) link.ended("no answer")
             if (link.reason == null) {
                 // The id is per meeting: an address can come back while an old link is closing.
-                runLink("$address#${link.id}", link.input, link.output) { link.hangUp("finished") }
+                runLink(
+                    "$address#${link.id}", link.input, link.output,
+                    onAdvert = { Heard.state(address, "linked", it) },
+                ) { link.hangUp("finished") }
             }
         } catch (e: Exception) {
             link.ended(e.message ?: "failed")
@@ -264,6 +272,7 @@ class BleCallerTransport(context: Context) : StreamTransport("Bluetooth LE calle
             links.remove(address, link)
             link.shutDown()
             MeshLog.d(name, "$address: " + (link.reason ?: "finished"))
+            Heard.state(address, link.reason?.takeIf { it != "finished" }?.let { "could not link: $it" } ?: "met")
         }
     }
 
@@ -455,6 +464,8 @@ class BleCallerTransport(context: Context) : StreamTransport("Bluetooth LE calle
     }
 
     private companion object {
+        const val VIA = "Bluetooth LE"
+
         /** The standard "tell me when this changes" descriptor. */
         val SUBSCRIBE: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 

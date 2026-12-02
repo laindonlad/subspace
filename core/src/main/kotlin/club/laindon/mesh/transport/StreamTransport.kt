@@ -84,11 +84,13 @@ abstract class StreamTransport(override val name: String) : Transport {
      * [Transport.Listener.onPeerLost] by the time it returns.
      *
      * @param peerId transport-scoped and short-lived; a MAC address or a socket address will do.
+     * @param onAdvert given the peer's advertise string when it arrives, for a list of who is about.
      */
     protected fun runLink(
         peerId: String,
         input: InputStream,
         output: OutputStream,
+        onAdvert: (String) -> Unit = {},
         close: () -> Unit,
     ) {
         var announced = false
@@ -100,6 +102,7 @@ abstract class StreamTransport(override val name: String) : Transport {
                 ?: return // hung up without saying anything: not a Subspace node, or a port scan
             val advertised = String(banner, Charsets.UTF_8).take(90)
             val (isHub, shortCode) = Transport.parseAdvertiseName(advertised)
+            runCatching { onAdvert(advertised) }
 
             links[peerId] = Link(output, close)
             announced = true

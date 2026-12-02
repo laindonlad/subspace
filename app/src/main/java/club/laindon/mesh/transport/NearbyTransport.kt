@@ -108,6 +108,7 @@ class NearbyTransport(context: Context) : Transport {
         connected.clear()
         visible.clear()
         notBefore.clear()
+        Heard.clear(VIA)
         was.onStatus("Radio off")
     }
 
@@ -118,6 +119,9 @@ class NearbyTransport(context: Context) : Transport {
 
     override fun disconnect(peerId: String) {
         client.disconnectFromEndpoint(peerId)
+        if (connected.containsKey(peerId)) main.post {
+            if (visible.containsKey(peerId)) Heard.state(peerId, "met") else Heard.gone(peerId)
+        }
         // Nearby does not call onDisconnected for the side that hangs up.
         if (connected.remove(peerId) != null) main.post { met(peerId) }
     }
@@ -187,6 +191,7 @@ class NearbyTransport(context: Context) : Transport {
             client.stopDiscovery()
             visible.values.forEach { it.next?.let(main::removeCallbacks) }
             visible.clear()
+            Heard.clear(VIA)
             advertising = false
             discovering = false
             said = ""
@@ -209,6 +214,7 @@ class NearbyTransport(context: Context) : Transport {
         if (listener == null || sighting.requesting || connected.containsKey(endpointId)) return
         sighting.requesting = true
         pending[endpointId] = sighting.name
+        Heard.state(endpointId, "calling")
         // Nearby should always report how this ends. If it does not, do not wait for ever.
         val giveUp = Runnable { failed(endpointId) }
         sighting.next = giveUp
@@ -217,6 +223,7 @@ class NearbyTransport(context: Context) : Transport {
             .addOnFailureListener { e ->
                 // Usually the symmetric-discovery duplicate: the other phone's request got there.
                 Log.d(TAG, "requestConnection to " + endpointId + ": " + describe(e))
+                Heard.state(endpointId, "could not link: " + describe(e))
                 failed(endpointId)
             }
     }
@@ -257,12 +264,14 @@ class NearbyTransport(context: Context) : Transport {
             Log.i(TAG, "found " + endpointId + " (" + info.endpointName + ")")
             if (visible.containsKey(endpointId)) return
             visible[endpointId] = Sighting(info.endpointName)
+            Heard.heard(endpointId, VIA, info.endpointName, "heard")
             val wait = (notBefore[endpointId] ?: 0L) - System.currentTimeMillis()
             callIn(endpointId, wait.coerceIn(0L, MAX_WAIT_MS))
         }
 
         override fun onEndpointLost(endpointId: String) {
             visible.remove(endpointId)?.next?.let(main::removeCallbacks)
+            if (!connected.containsKey(endpointId)) Heard.gone(endpointId)
             if (!connected.containsKey(endpointId)) pending.remove(endpointId)
         }
     }
@@ -279,6 +288,10 @@ class NearbyTransport(context: Context) : Transport {
             if (resolution.status.statusCode != ConnectionsStatusCodes.STATUS_OK) {
                 pending.remove(endpointId)
                 Log.d(TAG, "connection to " + endpointId + " not established: " + resolution.status.statusCode)
+                Heard.state(
+                    endpointId,
+                    "could not link: " + ConnectionsStatusCodes.getStatusCodeString(resolution.status.statusCode),
+                )
                 failed(endpointId)
                 return
             }
@@ -287,12 +300,15 @@ class NearbyTransport(context: Context) : Transport {
             val (isHub, shortCode) = Transport.parseAdvertiseName(advertised)
             val peer = Transport.Peer(endpointId, advertised, isHub, shortCode)
             connected[endpointId] = peer
+            // A phone that called us may not have been discovered here yet.
+            Heard.heard(endpointId, VIA, advertised, "linked")
             listener?.onPeerConnected(peer)
         }
 
         override fun onDisconnected(endpointId: String) {
             connected.remove(endpointId)
             listener?.onPeerLost(endpointId)
+            if (visible.containsKey(endpointId)) Heard.state(endpointId, "met") else Heard.gone(endpointId)
             met(endpointId)
         }
     }
@@ -320,6 +336,7 @@ class NearbyTransport(context: Context) : Transport {
 
     companion object {
         private const val TAG = "NearbyTransport"
+        private const val VIA = "Nearby"
 
         /**
          * Nearby is part of Google Play services, so on an Amazon Fire tablet, a de-Googled ROM or

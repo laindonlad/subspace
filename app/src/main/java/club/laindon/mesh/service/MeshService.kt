@@ -87,6 +87,18 @@ class MeshService : Service() {
                 return START_STICKY
             }
 
+            ACTION_WAKE -> {
+                // Asked for from the Write screen: call everyone in range now, not after a cooldown.
+                val radios = transport
+                if (radios == null) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                radios.wake()
+                MeshState.event("Calling everyone in range now")
+                return START_STICKY
+            }
+
             ACTION_HOTSPOT_START -> {
                 startInForeground(MeshState.status.value)
                 if (transport == null) startMesh()
@@ -300,6 +312,7 @@ class MeshService : Service() {
         private const val NOTIFICATION_ID = 1
         const val ACTION_STOP = "club.laindon.mesh.STOP"
         const val ACTION_RESTART = "club.laindon.mesh.RESTART"
+        const val ACTION_WAKE = "club.laindon.mesh.WAKE"
         const val ACTION_HOTSPOT_START = "club.laindon.mesh.HOTSPOT_START"
         const val ACTION_HOTSPOT_STOP = "club.laindon.mesh.HOTSPOT_STOP"
 
@@ -325,6 +338,11 @@ class MeshService : Service() {
             context.startService(
                 Intent(context, MeshService::class.java).setAction(ACTION_RESTART)
             )
+        }
+
+        /** Only while it is running: call whoever is in range now. */
+        fun wake(context: Context) {
+            context.startService(Intent(context, MeshService::class.java).setAction(ACTION_WAKE))
         }
 
         fun hotspot(context: Context, on: Boolean) {

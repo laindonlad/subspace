@@ -375,7 +375,13 @@ class BleGattTransport(context: Context) : StreamTransport("Bluetooth LE") {
         links[device.address] = link
         MeshLog.i(TAG, "PC connected: $peerId")
         val worker = Thread({
-            runLink(peerId, link.input, link.output) { link.close(hangUp = true) }
+            // Whoever called: a PC hub, or a phone with no Play services. Shown until it fades.
+            val key = "answered " + device.address
+            runLink(
+                peerId, link.input, link.output,
+                onAdvert = { Heard.heard(key, "Bluetooth LE", it, "linked", fades = true) },
+            ) { link.close(hangUp = true) }
+            Heard.state(key, "met")
         }, "subspace-ble-$peerId")
         worker.isDaemon = true
         worker.start()

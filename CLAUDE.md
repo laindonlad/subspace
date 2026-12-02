@@ -152,6 +152,11 @@ what calls `wake`; it is a bare callback, and the mailbox still knows nothing ab
 `MultiTransport` runs Nearby, BLE and RFCOMM under one `SyncEngine`, prefixing peer ids with the
 index of the transport they arrived on.
 
+`Heard` (in `:app`) lists what the radios have heard, met or not, for the Write screen's "Heard
+nearby". Nearby and the BLE caller feed it; `StreamTransport.runLink`'s `onAdvert` gives a BLE link's
+name, which no BLE advert carries. A heard device becomes writable only once a meeting brings its
+keys, and its advertised code only picks a contact already held: it is never identity.
+
 ### Handing out the app, with no internet
 
 The Update button needs GitHub, which is the one thing nobody has in the week the app is for. So
