@@ -192,7 +192,12 @@ same script on both sides (there is no client and no server in a cluster):
    A verified hello is itself a key announcement and becomes a contact. It also carries `since`,
    the oldest notice this device wants (`Mailbox.boardSince`); absent, as from an older node,
    means no cut-off. And `app`, the build it is running, which is how a device that never sees
-   the internet finds out that it is behind.
+   the internet finds out that it is behind. From `v` 4 also `eph`, a key for this meeting only.
+   **proof** — from `v` 4: each side signs both hellos (`Wire.proofBytes`), so a recorded hello is no
+   use, and everything after is sealed with `LinkCipher`, keyed from the two `eph`. A device that can
+   prove says so in its nonce (`Wire.newNonce`), which the hello's signature covers, so changing `v`
+   to skip the proof is caught; and a contact once `proven` always has to. A peer that cannot is an
+   older app: it is met as before, and a recording of one of its hellos still gets what it always did.
 2. **have** — what we already hold, so nothing is sent twice: a `HeldFilter`, 2 bytes an id. A peer
    below `v` 3 gets ids instead, in pages of 800, all but the last marked `more`.
 3. **prog** — part delivery: how near home a copy of something both hold has got.
@@ -204,7 +209,9 @@ same script on both sides (there is no client and no server in a cluster):
 6. **done**, then **bye** — bye means "your done reached me", so everything before it did. Hang up
    only after both have said it; hanging up on done cut off whatever Nearby was still sending.
 
-3, 4 and bye need `v` 2 or more in the peer's hello. Frames from one peer are handled by one reader in
+3, 4 and bye need `v` 2 or more in the peer's hello; `SyncEngine` takes the lower of the two
+revisions, and is given its own only by tests. A frame that fails to open ends the meeting, and
+nothing queued behind it is read. Frames from one peer are handled by one reader in
 order; a coroutine per frame would let `done` overtake records.
 
 ### Who carries what
@@ -292,7 +299,14 @@ outbound record delivered and dropping any courier copy.
 - **The block list leaves the device only inside the sealed `homehub` record to a confirmed hub**, so
   a carrier cannot tell a block from a home hub. The hub drops that mail (`refused` table) and stubs
   it, which looks like holding it. It is never passed to another hub, or to a friend.
-- **`Wire.refuseBytes()` is frozen** too.
+- **`Wire.refuseBytes()` is frozen** too, and so are `Wire.proofBytes`, `Wire.idFor`, the nonce mark and
+  `Bound`.
+- **A record id with `Wire.ID_MARK` is the hash of what it is on**, and is refused when it is not. Ids
+  used to be random, so anyone who had seen one could send something else under it first. Ids without
+  the mark are from apps before 0.13 and are still taken.
+- **Mail carries its writer's address inside the envelope** (`Bound`), in characters that show as
+  nothing to an older app, and a message whose inside names somebody else is refused. Without it, a
+  courier could re-sign an envelope it cannot open as its own, and read a reply quoting it.
 - **A newer version is learnt from peers, never from the internet.** `app` in the hello says which
   build each side is running; `Mailbox.noteVersion` keeps the highest heard and `newerVersion` is
   what the screens show. Unsigned, like `since`, so it is capped at `VERSION_AHEAD_CAP` builds
@@ -470,15 +484,15 @@ Made while writing this code, and recorded in the README:
 1. No club key signing: `keyreg` records are self-proving but nothing marks them "registered at
    the club", and hubs accept mail from any key, so the anti-spam design is not implemented. Any
    phone can also call itself a hub; confirming hubs by hand is the stand-in.
-2. Secret keys sit in app-private `SharedPreferences` on Android and a plain properties file on
-   Windows, not the Keystore or DPAPI (`TODO` on `SecretStore`).
+2. Secret keys are encrypted with the Keystore on Android and DPAPI on Windows, except in a folder named
+   with `--data`, which may move between PCs. Neither stops anything running as the owner. A Windows
+   backup is made with the `keys` command; a phone's cannot be made at all.
 3. Tests cover the mailbox, exchange and routing, but not the crypto, `StreamFraming`, the Room
    migrations or any radio.
 4. No QR scanning on the PC, only pasting a contact code. Phones scan with `ScanActivity`.
-5. From the audit, needing a protocol revision: the sealed box is not tied to its sender, so a courier can
-   re-sign mail it cannot read as its own; a hello can be replayed, and its `mode` is unsigned; and a record
-   id is not derived from its content, so using one first keeps the real record out. Also, fake identities are free,
-   and a Windows download fetched by hand is unsigned.
+5. What the 0.13 revision cannot do for an app older than it: its hellos can be replayed, its mail
+   re-signed and its ids used first, until it is updated. Fake identities are free, a Windows download
+   fetched by hand is unsigned, and mail has no forward secrecy: a stolen key opens everything sent to it.
 6. Blocking is by address, and a new install is a new address. Club key signing is the real answer.
 7. No assisted mailboxes for people without a smartphone.
 

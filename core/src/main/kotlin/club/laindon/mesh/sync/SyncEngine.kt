@@ -102,7 +102,10 @@ class SyncEngine(
     private fun send(s: Session, frame: ByteArray) =
         transport.send(s.peer.id, s.cipher?.seal(frame) ?: frame)
 
+    /** And nothing more of it is read: what is queued behind a forged frame is no better. */
     private fun reject(s: Session, why: String) {
+        sessions.remove(s.peer.id, s)
+        s.inbox.cancel()
         onEvent("Rejected a peer: $why")
         transport.disconnect(s.peer.id)
     }

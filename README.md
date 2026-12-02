@@ -397,8 +397,9 @@ lets two phones that have never met exchange mail at all.
 - **No registrar key signing.** `keyreg` records exist and are self-proving, but nothing yet signs
   them as "registered in person", and hubs accept mail from any key rather than only vouched
   ones. The abuse controls in the doc depend on this.
-- **Secret keys are in app-private storage**, not the Android Keystore. Fine for a field test,
-  not for real messages. Marked `TODO` in `crypto/Identity.kt`.
+- **Secret keys are encrypted with the Android Keystore and Windows DPAPI**, which stops a copy of the
+  files being any use, but not something running as the owner. A phone's keys cannot be backed up; a PC's
+  can, with the `keys` command, and that copy opens anywhere.
 - **No QR scanning on the PC**, which takes a pasted contact code. Phones can scan.
 - **A device without Play services can be invisible to its peers.** `BleCallerTransport` lets it
   call over Bluetooth LE, but only devices that advertise can be called, so two Fire tablets
